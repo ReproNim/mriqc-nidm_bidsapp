@@ -440,7 +440,7 @@ If you use this tool, please cite:
 
 ## Part of SIMPLE2
 
-This app is one of three NIDM BIDS Apps run over the SIMPLE2 study datasets, together with [ants-nidm_bidsapp](https://github.com/ReproNim/ants-nidm_bidsapp) and [freesurfer-nidm_bidsapp](https://github.com/ReproNim/freesurfer-nidm_bidsapp). Each app reads a subject's existing NIDM record and adds its own results to it. Those input records are built by [simple2_bids2nidm](https://github.com/sensein/simple2_bids2nidm), and the input records and the PyNIDM in the app's image must share a PyNIDM major version. To run the app over many subjects on a SLURM cluster, use [simple2_bidsapp_babs](https://github.com/ReproNim/simple2_bidsapp_babs), which holds the BABS wrappers for all three apps.
+This app is one of three NIDM BIDS Apps run over the SIMPLE2 study datasets (ABIDE, ABIDE II and ADHD-200), together with [ants-nidm_bidsapp](https://github.com/ReproNim/ants-nidm_bidsapp) and [freesurfer-nidm_bidsapp](https://github.com/ReproNim/freesurfer-nidm_bidsapp). Each app reads a subject's existing NIDM record and adds its own results to it. Those input records are built by [simple2_bids2nidm](https://github.com/sensein/simple2_bids2nidm), and the input records and the PyNIDM in the app's image must share a PyNIDM major version. To run the app over many subjects on a SLURM cluster, use [simple2_bidsapp_babs](https://github.com/ReproNim/simple2_bidsapp_babs), which holds the BABS wrappers for all three apps. Its README section [The SIMPLE2 repositories](https://github.com/ReproNim/simple2_bidsapp_babs#the-simple2-repositories) describes how the repositories fit together and how the wrappers check the PyNIDM version.
 
 ## License
 
