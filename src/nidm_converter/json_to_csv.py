@@ -8,8 +8,9 @@ Adapted from /home/yibei/stuff2NIDM/Scripts/mriqc_json2csv.py
 Key features:
 - Extracts MRIQC quality metrics from JSON
 - Removes unwanted metadata fields
-- Extracts BIDS information (subject, session, task, run, and the acq/rec/ce
-  entities that tell apart several images of one run)
+- Extracts BIDS information (subject, session, task, run, the acq/rec/ce
+  entities, and the image's full BIDS name, which tells apart several images
+  of one run whatever entity they differ in)
 - Auto-generates software metadata CSV from MRIQC provenance
 - Adds required fields for NIDM conversion
 
@@ -236,6 +237,36 @@ def extract_image_entities(json_file_path: Path) -> Dict[str, str]:
     return entities
 
 
+# Column carrying the full BIDS name of the rated image. Unlike
+# IMAGE_ENTITIES it tells apart images that differ in any entity (echo, inv,
+# part, dir, ...), so IQM records are matched on it.
+BIDS_NAME_COLUMN = "bids_name"
+
+
+def extract_bids_name(json_file_path: Path) -> str:
+    """
+    Full BIDS name of the image an MRIQC IQM file rates.
+
+    MRIQC names each IQM JSON after the image it rated, with ".json" in
+    place of the image's extension. The filename without ".json" is
+    therefore the image's BIDS name: every entity and the suffix, no
+    directory and no extension. It is also what bidsmri2nidm's nfo:filename
+    for the image reduces to once directory and extension are dropped.
+
+    Args:
+        json_file_path: Path to the MRIQC JSON file
+
+    Returns:
+        The image's BIDS name
+
+    Examples:
+        >>> extract_bids_name(Path('func/sub-01_task-rest_echo-2_bold.json'))
+        'sub-01_task-rest_echo-2_bold'
+    """
+    name = json_file_path.name
+    return name[: -len(".json")] if name.endswith(".json") else name
+
+
 def extract_session_label(json_file_path: Path) -> Optional[str]:
     """
     Session label of an MRIQC IQM file, from its filename only.
@@ -277,8 +308,9 @@ def convert_mriqc_json_to_csv(
     2. Extract software metadata from provenance
     3. Remove unwanted fields (bids_meta, provenance, qi_*, size_*, spacing_*)
     4. Extract BIDS information from file path and metadata
-    5. Add required NIDM fields (subject_id, ses, task, run, source_url) and
-       the acq/ce/rec entities, so images of one run stay distinct records
+    5. Add required NIDM fields (subject_id, ses, task, run, source_url),
+       the acq/ce/rec entities and the image's BIDS name, so images of one
+       run stay distinct records
     6. Write to CSV file
 
     Args:
@@ -361,6 +393,7 @@ def convert_mriqc_json_to_csv(
             "run": str(run),
             "source_url": source_url,
             **extract_image_entities(json_file),
+            BIDS_NAME_COLUMN: extract_bids_name(json_file),
         }
     )
 
@@ -368,7 +401,9 @@ def convert_mriqc_json_to_csv(
     df = pd.DataFrame(updated_data, index=[0])
 
     # Ensure BIDS identifier columns are preserved as strings (not converted to int)
-    string_columns = ["subject_id", "ses", "task", "run", *IMAGE_ENTITIES]
+    string_columns = [
+        "subject_id", "ses", "task", "run", *IMAGE_ENTITIES, BIDS_NAME_COLUMN
+    ]
     for col in string_columns:
         if col in df.columns:
             df[col] = df[col].astype(str)

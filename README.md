@@ -168,10 +168,15 @@ writes no `nidm.ttl` (a `nidm.ttl` from an earlier run in the same directory
 is left as it was). When only some IQM JSONs cannot be read, the records of
 the others are written and the job still fails; see below for when a job fails.
 
-Each image MRIQC rates gets its own record of IQMs in `nidm.ttl`. Besides subject, session, task and run, a record carries the
-image's BIDS `acq`, `ce` and `rec` labels when its filename has them, so two
-images of one run (e.g. `sub-X_ses-1_run-1_T1w` and
-`sub-X_ses-1_acq-mprage_run-1_T1w`) can be told apart. The labels are annotated
+Each image MRIQC rates gets its own record of IQMs in `nidm.ttl`. Besides
+subject, session, task and run, a record carries the image's BIDS `acq`, `ce`
+and `rec` labels when its filename has them, and always its full BIDS name as
+`bids_name`: the image's filename without directory or extension, e.g.
+`sub-X_ses-1_task-rest_echo-2_bold`. MRIQC names each IQM JSON after the image
+it rated, so `bids_name` is the IQM JSON's filename without `.json`. It tells
+apart images of one run that differ in any entity, including those that have
+no column of their own (`echo`, `inv`, `part`, `dir`, `mt`, `flip`, `chunk`).
+These columns are annotated as strings
 in `mriqc_dictionary_v1.csv`; csv2nidm needs a dictionary row for every IQM
 CSV column it annotates, and stops to prompt on stdin for any column without
 one.
