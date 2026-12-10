@@ -285,7 +285,7 @@ NIDM is not read and an unfetched file does not fail the job.
 All IQM JSONs of a job go to csv2nidm as one multi-row CSV, which it writes
 into a new graph. When there is an input NIDM, the app attaches that graph to
 it: each IQM record's derivative activity gets `prov:used` pointing at the
-acquisition whose image has the same BIDS name as the IQM JSON, and is
+acquisition whose image has the record's `bids_name` as its BIDS name, and is
 associated with the input's participant and project.
 
 Under `--session-label`, only IQM JSONs whose filename carries that session
@@ -337,7 +337,10 @@ JSON path), the job fails rather than writing labels it could not check.
 
 A job fails (non-zero exit), and writes no `nidm.ttl`, when csv2nidm fails,
 when an IQM record matches no acquisition or several, or when the result does
-not hold exactly one IQM record per IQM JSON. An IQM JSON the app cannot read
+not hold exactly one IQM record per IQM JSON. Records are matched to IQM JSONs,
+and to the input's acquisitions, by `bids_name`, not by `prov:Location` (a path
+in the job's workspace); records without a `bids_name`, from files written
+before the column existed, are not counted. An IQM JSON the app cannot read
 also fails the job, but the records of the others are still written. When the
 app runs MRIQC itself, the job also fails when MRIQC exits
 non-zero or no IQM JSON is found for a subject. That subject is not converted

@@ -65,12 +65,18 @@ def input_nidm_ttl(subject="51209", images=UCLA_IMAGES):
     return "\n".join(out) + "\n"
 
 
-def iqm_nidm_ttl(json_paths, subject="51209"):
+def iqm_nidm_ttl(json_paths, subject="51209", bids_names=None, prefix="der"):
     """Turtle shaped like a standalone `csv2nidm -derivative` result.
 
     One derivative activity and DerivativeCollection per IQM JSON, each with
-    its own freshly minted subject Person, all part of a new Project.
+    its own freshly minted subject Person, all part of a new Project. Each
+    record's bids_name is its JSON's filename without ".json" unless
+    bids_names gives another (None leaves it out, as in files written before
+    the column existed). prefix names the record nodes, so graphs from two
+    runs do not share them.
     """
+    if bids_names is None:
+        bids_names = [p.rsplit("/", 1)[-1][: -len(".json")] for p in json_paths]
     out = [
         PREFIXES,
         "niiri:iqm-project a nidm:Project, prov:Activity .",
@@ -78,24 +84,29 @@ def iqm_nidm_ttl(json_paths, subject="51209"):
         'nfo:filename "iqms.csv" .',
         "niiri:mriqc-agent a nidm:SoftwareAgent, prov:Agent .",
         "niiri:export a prov:Activity ; prov:used niiri:iqm-project .",
+        "mriqc:bids_name_x a nidm:PersonalDataElement, prov:Entity ; "
+        'rdfs:label "bids_name" ; nidm:sourceVariable "bids_name" ; '
+        "nidm:valueType xsd:string .",
     ]
-    for i, path in enumerate(json_paths):
+    for i, (path, bids_name) in enumerate(zip(json_paths, bids_names)):
+        name = f' mriqc:bids_name_x "{bids_name}" ;' if bids_name else ""
         out.append(
             f'niiri:iqm-person-{i} a prov:Agent, prov:Person ; '
             f'ndar:src_subject_id "{subject}"^^xsd:string .'
         )
         out.append(
-            f"niiri:der-act-{i} a prov:Activity ; dct:isPartOf niiri:iqm-project ; "
+            f"niiri:{prefix}-act-{i} a prov:Activity ; "
+            "dct:isPartOf niiri:iqm-project ; "
             "prov:qualifiedAssociation [ a prov:Association ; "
             f"prov:agent niiri:iqm-person-{i} ; prov:hadRole sio:Subject ], "
             "[ a prov:Association ; prov:agent niiri:mriqc-agent ; "
             "prov:hadRole nidm:NIDM_0000164 ] ."
         )
         out.append(
-            f"niiri:der-ent-{i} a prov:Entity ; "
+            f"niiri:{prefix}-ent-{i} a prov:Entity ; "
             "rdfs:type nidm:DerivativeCollection ; "
-            f'prov:Location "{path}"^^xsd:anyURI ; '
+            f'prov:Location "{path}"^^xsd:anyURI ;{name} '
             f'mriqc:cjv_x "0.{i + 1}"^^xsd:float ; '
-            f"prov:wasGeneratedBy niiri:der-act-{i} ."
+            f"prov:wasGeneratedBy niiri:{prefix}-act-{i} ."
         )
     return "\n".join(out) + "\n"

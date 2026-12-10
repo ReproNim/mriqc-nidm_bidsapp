@@ -12,21 +12,21 @@ status 0.
 
 The app therefore lets csv2nidm write all IQM records of a job into a new
 graph (where it keeps every row) and attaches that graph to the input NIDM
-here, linking each IQM record to the acquisition whose image has the same
-BIDS name as the IQM JSON. An IQM record that matches no acquisition, or
-more than one, is an error rather than a guess.
+here, linking each IQM record to the acquisition whose image has the BIDS
+name the record carries in its bids_name column. An IQM record that matches
+no acquisition, or more than one, is an error rather than a guess.
 """
 
 import csv
 import logging
 from collections import Counter
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional
+from typing import Dict, Iterable, List, Optional, Tuple
 
 from rdflib import RDF, RDFS, Graph, Literal, Namespace, URIRef
 from rdflib.util import guess_format
 
-from .json_to_csv import IMAGE_ENTITIES
+from .json_to_csv import BIDS_NAME_COLUMN, IMAGE_ENTITIES, extract_bids_name
 
 PROV = Namespace("http://www.w3.org/ns/prov#")
 NIDM = Namespace("http://purl.org/nidash/nidm#")
@@ -68,12 +68,23 @@ def _image_stem(name: str) -> str:
     return name
 
 
-def _iqm_records(graph: Graph) -> Dict[URIRef, str]:
-    """Map each IQM DerivativeCollection entity to its prov:Location.
+def _iqm_records(graph: Graph) -> Dict[URIRef, Tuple[str, Optional[str]]]:
+    """Map each IQM DerivativeCollection entity to its location and BIDS name.
+
+    The location is prov:Location, which csv2nidm sets from the source_url
+    column (the IQM JSON path). The BIDS name is the value of the data
+    element csv2nidm mints for the bids_name column, found by its
+    nidm:sourceVariable; it is None for a record without one, such as a
+    record written before the column existed.
 
     csv2nidm types the entity with rdfs:type when it writes a new file and
     with rdf:type when it appends, so both are accepted.
     """
+    name_predicates = [
+        element
+        for element, variable in graph.subject_objects(NIDM.sourceVariable)
+        if str(variable) == BIDS_NAME_COLUMN
+    ]
     records = {}
     for ent, loc in graph.subject_objects(PROV.Location):
         if not str(loc).endswith(".json"):
@@ -82,7 +93,8 @@ def _iqm_records(graph: Graph) -> Dict[URIRef, str]:
             ent, RDFS_TYPE, NIDM.DerivativeCollection
         ) in graph
         if typed:
-            records[ent] = str(loc)
+            names = {str(n) for p in name_predicates for n in graph.objects(ent, p)}
+            records[ent] = (str(loc), names.pop() if len(names) == 1 else None)
     return records
 
 
@@ -185,7 +197,7 @@ def restore_bids_labels(iqm_ttl: Path, iqm_csv: Path) -> int:
 
     graph = Graph()
     graph.parse(iqm_ttl, format="turtle")
-    records = _iqm_records(graph)
+    records = {ent: loc for ent, (loc, _) in _iqm_records(graph).items()}
 
     unmatched_records = sorted(set(records.values()) - set(rows))
     unmatched_rows = sorted(str(url) for url in set(rows) - set(records.values()))
@@ -274,7 +286,7 @@ def merge_iqms_into_nidm(
     Attach the IQM records in iqm_ttl to the NIDM graph in input_ttl.
 
     For each IQM record, the acquisition object in input_ttl whose
-    nfo:filename has the same BIDS name as the IQM JSON is located; the
+    nfo:filename has the record's bids_name as its BIDS name is located; the
     derivative activity then gets prov:used to that acquisition activity,
     becomes part of the input project, and is associated with the input's
     participant. The Project, Collection and per-row Person nodes that
@@ -293,8 +305,8 @@ def merge_iqms_into_nidm(
         Number of IQM records linked
 
     Raises:
-        IQMLinkError: If any IQM record matches zero or several acquisitions.
-            Nothing is written in that case.
+        IQMLinkError: If any IQM record has no bids_name, or matches zero or
+            several acquisitions. Nothing is written in that case.
     """
     if logger is None:
         logger = logging.getLogger(__name__)
@@ -317,11 +329,18 @@ def merge_iqms_into_nidm(
     scaffold_persons = set(iqm.subjects(RDF.type, PROV.Person))
     scaffold_collections = set(iqm.subjects(RDF.type, PROV.Collection))
 
+    records = _iqm_records(iqm)
+    unnamed = sorted(loc for loc, name in records.values() if name is None)
+    if unnamed:
+        # csv2nidm did not write the column; the record cannot name its image.
+        raise IQMLinkError(
+            f"MRIQC IQM records without a {BIDS_NAME_COLUMN} in {iqm_ttl}: "
+            + "; ".join(unnamed)
+        )
+
     problems = []
     input_project = None
-    records = _iqm_records(iqm)
-    for ent, location in sorted(records.items(), key=lambda kv: kv[1]):
-        stem = _image_stem(location)
+    for ent, (_, stem) in sorted(records.items(), key=lambda kv: kv[1]):
         matches = acquisitions.get(stem, [])
         if len(matches) != 1:
             problems.append(
@@ -388,9 +407,15 @@ def check_iqm_records(nidm_ttl: Path, json_files: Iterable[Path]) -> List[str]:
     """
     Check that nidm_ttl holds exactly one IQM record per IQM JSON.
 
-    Records are matched on prov:Location, which csv2nidm sets from the
-    source_url column (the IQM JSON path), so records already present in an
-    input NIDM from an earlier run are not counted.
+    Records are matched on their bids_name, the BIDS name of the image the
+    IQM JSON rates (its filename without ".json"), not on prov:Location: the
+    location is a path in the job's workspace, while the name is what tells
+    apart images such as the echoes of one run. Records without a bids_name
+    are not counted.
+
+    A record of the same image already in the input NIDM, such as an earlier
+    run's output, is counted too, so such an input fails the check rather
+    than giving the image two records.
 
     Args:
         nidm_ttl: NIDM graph written for the job
@@ -401,11 +426,12 @@ def check_iqm_records(nidm_ttl: Path, json_files: Iterable[Path]) -> List[str]:
     """
     graph = Graph()
     graph.parse(nidm_ttl, format="turtle")
-    counts = Counter(_iqm_records(graph).values())
+    records = _iqm_records(graph)
+    counts = Counter(name for _, name in records.values() if name is not None)
 
     problems = []
     for json_file in json_files:
-        n = counts.get(str(json_file), 0)
+        n = counts.get(extract_bids_name(Path(json_file)), 0)
         if n != 1:
             problems.append(f"{Path(json_file).name}: {n} records in NIDM")
     return problems

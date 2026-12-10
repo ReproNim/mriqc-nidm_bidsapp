@@ -63,6 +63,33 @@ def _linked_images(ttl: Path):
     return links
 
 
+def _bids_names(ttl: Path):
+    """Map each IQM JSON basename to the bids_name its record carries."""
+    g = rdflib.Graph()
+    g.parse(ttl, format="turtle")
+    predicates = {
+        de for de, var in g.subject_objects(NIDM.sourceVariable)
+        if str(var) == "bids_name"
+    }
+    return {
+        str(loc).rsplit("/", 1)[-1]: str(name)
+        for ent, loc in g.subject_objects(PROV.Location)
+        if str(loc).endswith(".json")
+        for p in predicates
+        for name in g.objects(ent, p)
+    }
+
+
+# One run's images told apart only by echo, inv or part.
+VARIANT_STEMS = [
+    "sub-51209_ses-1_task-rest_run-1_echo-1_bold",
+    "sub-51209_ses-1_task-rest_run-1_echo-2_bold",
+    "sub-51209_ses-1_inv-1_part-mag_MP2RAGE",
+    "sub-51209_ses-1_inv-1_part-phase_MP2RAGE",
+    "sub-51209_ses-1_inv-2_part-mag_MP2RAGE",
+]
+
+
 def _write(path: Path, text: str) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text)
@@ -142,8 +169,10 @@ class TestMergeIqmsIntoNidm:
         # Neither bidsmri2nidm's input nor csv2nidm 5's output names it.
         no_prefix = "@prefix mriqc: <https://mriqc.readthedocs.io/en/stable/> .\n"
         base_text = input_nidm_ttl().replace(no_prefix, "")
-        iqm_text = iqm_nidm_ttl(jsons).replace(no_prefix, "").replace(
-            "mriqc:cjv_x", "<https://mriqc.readthedocs.io/en/stable/cjv_x>")
+        iqm_text = iqm_nidm_ttl(jsons).replace(no_prefix, "")
+        for name in ("cjv_x", "bids_name_x"):
+            iqm_text = iqm_text.replace(
+                f"mriqc:{name}", f"<https://mriqc.readthedocs.io/en/stable/{name}>")
         assert "mriqc:" not in base_text + iqm_text
         base = _write(tmp_path / "in.ttl", base_text)
         iqm = _write(tmp_path / "iqm.ttl", iqm_text)
@@ -209,6 +238,40 @@ class TestMergeIqmsIntoNidm:
         with pytest.raises(IQMLinkError, match="2 acquisitions"):
             merge_iqms_into_nidm(base, iqm, tmp_path / "out.ttl", logger)
 
+    def test_links_entity_variants_to_their_own_images(self, tmp_path, logger):
+        """Echoes, inversions and parts of one run each link to their image"""
+        images = [("1", stem) for stem in VARIANT_STEMS]
+        jsons = [f"/work/mriqc/{stem}.json" for stem in VARIANT_STEMS]
+        base = _write(tmp_path / "in.ttl", input_nidm_ttl(images=images))
+        iqm = _write(tmp_path / "iqm.ttl", iqm_nidm_ttl(jsons))
+        out = tmp_path / "out.ttl"
+
+        assert merge_iqms_into_nidm(base, iqm, out, logger) == len(jsons)
+        links = _linked_images(out)
+        for stem in VARIANT_STEMS:
+            assert links[f"{stem}.json"] == [f"{stem}.nii.gz"]
+
+    def test_links_on_bids_name_not_location(self, tmp_path, logger):
+        """The record's bids_name picks the image, whatever its JSON path"""
+        stem = "sub-51209_ses-1_run-1_T1w"
+        base = _write(tmp_path / "in.ttl", input_nidm_ttl())
+        iqm = _write(tmp_path / "iqm.ttl", iqm_nidm_ttl(
+            ["/work/renamed.json"], bids_names=[stem]))
+        out = tmp_path / "out.ttl"
+
+        assert merge_iqms_into_nidm(base, iqm, out, logger) == 1
+        assert _linked_images(out) == {"renamed.json": [f"{stem}.nii.gz"]}
+
+    def test_record_without_bids_name_fails(self, tmp_path, logger):
+        """A record that does not name its image is not linked by its path"""
+        base = _write(tmp_path / "in.ttl", input_nidm_ttl())
+        iqm = _write(tmp_path / "iqm.ttl", iqm_nidm_ttl(
+            ["/work/sub-51209_ses-1_run-1_T1w.json"], bids_names=[None]))
+
+        with pytest.raises(IQMLinkError, match="bids_name"):
+            merge_iqms_into_nidm(base, iqm, tmp_path / "out.ttl", logger)
+        assert not (tmp_path / "out.ttl").exists()
+
 
 class TestCheckIqmRecords:
     def test_one_record_per_json_passes(self, tmp_path):
@@ -230,12 +293,44 @@ class TestCheckIqmRecords:
         assert len(problems) == 1
         assert "2 records" in problems[0]
 
-    def test_records_from_other_runs_are_ignored(self, tmp_path):
-        """IQM records already in the input NIDM do not count"""
+    def test_records_from_other_runs_are_counted(self, tmp_path):
+        """An earlier run's record of the same image, from another workspace,
+        has the same bids_name and is counted: the image would otherwise end
+        up with two records."""
+        jsons = [Path("/w/a_T1w.json")]
+        iqm = _write(tmp_path / "iqm.ttl", iqm_nidm_ttl([str(jsons[0])]))
+        earlier = iqm_nidm_ttl(["/old/a_T1w.json"], prefix="old")
+        ttl = _write(tmp_path / "n.ttl", iqm.read_text() + earlier)
+        assert check_iqm_records(ttl, jsons) == [
+            "a_T1w.json: 2 records in NIDM"
+        ]
+
+    def test_records_without_bids_name_are_ignored(self, tmp_path):
+        """Records from files written before bids_name existed do not count"""
         jsons = [Path("/w/a_T1w.json")]
         ttl = _write(
-            tmp_path / "n.ttl", iqm_nidm_ttl([str(jsons[0]), "/old/a_T1w.json"])
+            tmp_path / "n.ttl",
+            iqm_nidm_ttl([str(jsons[0])])
+            + iqm_nidm_ttl(["/w/a_T1w.json"], bids_names=[None], prefix="old"),
         )
+        assert check_iqm_records(ttl, jsons) == []
+
+    def test_each_json_is_matched_to_its_own_record(self, tmp_path):
+        """Two echoes of one run: each JSON needs a record with its own name"""
+        stems = ["sub-01_task-rest_echo-1_bold", "sub-01_task-rest_echo-2_bold"]
+        jsons = [Path(f"/w/{stem}.json") for stem in stems]
+        # Both records keep their own path but carry the first echo's name.
+        ttl = _write(tmp_path / "n.ttl", iqm_nidm_ttl(
+            [str(p) for p in jsons], bids_names=[stems[0], stems[0]]))
+        assert check_iqm_records(ttl, jsons) == [
+            f"{stems[0]}.json: 2 records in NIDM",
+            f"{stems[1]}.json: 0 records in NIDM",
+        ]
+
+    def test_record_is_found_by_bids_name_not_location(self, tmp_path):
+        """A record whose prov:Location is not the JSON path still counts"""
+        jsons = [Path("/abs/work/a_T1w.json")]
+        ttl = _write(tmp_path / "n.ttl", iqm_nidm_ttl(["work/a_T1w.json"]))
         assert check_iqm_records(ttl, jsons) == []
 
 
@@ -891,6 +986,46 @@ def test_input_nidm_links_t1w_to_its_own_acquisition(tmp_path, logger, caplog, m
 
 
 @needs_csv2nidm
+@pytest.mark.parametrize("with_input", [False, True], ids=["no_input", "input_nidm"])
+def test_entity_variants_keep_their_own_records(tmp_path, logger, with_input):
+    """Echoes, inversions and parts of one run: one named record per image"""
+    nidm_dir = tmp_path / "nidm"
+    if with_input:
+        images = [("1", stem) for stem in VARIANT_STEMS]
+        _write(nidm_dir / "sub-51209" / "ses-1" / "nidm.ttl",
+               input_nidm_ttl(images=images))
+    ok, ttl = _run(tmp_path, VARIANT_STEMS, nidm_dir, logger)
+
+    assert ok is True
+    assert _bids_names(ttl) == {f"{s}.json": s for s in VARIANT_STEMS}
+    if with_input:
+        assert _linked_images(ttl) == {
+            f"{s}.json": [f"{s}.nii.gz"] for s in VARIANT_STEMS
+        }
+
+
+@needs_csv2nidm
+def test_input_nidm_with_an_earlier_runs_records_fails(tmp_path, logger, caplog):
+    """A job's output used as the next job's input fails the record check,
+    also when the earlier job ran in another workspace: its records carry
+    the same bids_name, and the image would otherwise get two records.
+    Matched by prov:Location, records from another workspace were not
+    counted and the second job passed with two records per image."""
+    nidm_dir = tmp_path / "nidm"
+    _write(nidm_dir / "sub-51209" / "ses-1" / "nidm.ttl", input_nidm_ttl())
+    ok, first = _run(tmp_path / "first", SES1_STEMS, nidm_dir, logger)
+    assert ok is True
+
+    rerun_dir = tmp_path / "rerun_nidm"
+    _write(rerun_dir / "sub-51209" / "ses-1" / "nidm.ttl", first.read_text())
+    with caplog.at_level(logging.ERROR):
+        ok, _ = _run(tmp_path / "second", SES1_STEMS, rerun_dir, logger)
+
+    assert ok is False
+    assert caplog.text.count("2 records in NIDM") == len(SES1_STEMS)
+
+
+@needs_csv2nidm
 def test_input_nidm_without_the_image_fails_the_subject(tmp_path, logger, caplog):
     """An IQM set that cannot be linked fails the job instead of vanishing"""
     nidm_dir = tmp_path / "nidm"
@@ -1248,7 +1383,7 @@ def test_no_input_nidm_output_names_the_mriqc_prefix(tmp_path, logger, csv2nidm_
     text = iqm_nidm_ttl([str(j) for j in jsons]).replace(
         "@prefix mriqc: <https://mriqc.readthedocs.io/en/stable/> .",
         "@prefix ns1: <https://mriqc.readthedocs.io/en/stable/> .",
-    ).replace("mriqc:cjv_x", "ns1:cjv_x")
+    ).replace("mriqc:cjv_x", "ns1:cjv_x").replace("mriqc:bids_name_x", "ns1:bids_name_x")
     if csv2nidm_version == "5.0.0":
         # rdf:type and prov:SoftwareAgent already: fix_csv2nidm_types leaves
         # the file as csv2nidm wrote it.
