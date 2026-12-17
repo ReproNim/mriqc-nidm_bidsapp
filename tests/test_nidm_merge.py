@@ -25,6 +25,8 @@ from src.nidm_converter.nidm_merge import (
     check_iqm_records,
     fix_csv2nidm_types,
     merge_iqms_into_nidm,
+    merge_subject_persons,
+    write_iqm_nidm,
 )
 from src.run import main, process_subject
 from tests.nidm_fixtures import UCLA_IMAGES, input_nidm_ttl, iqm_nidm_ttl
@@ -1639,7 +1641,105 @@ def test_pynidm_derivative_query_finds_every_iqm_record(
     for subject in subjects:
         collections.update(query.GetDerivativesDataForSubject((g,), None, subject))
 
+    # One subject for the whole job, found through its single Person.
+    assert len(subjects) == 1
     assert len(collections) == len(SES1_STEMS)
     for collection in collections.values():
         assert collection["StatCollectionType"] == "DerivativeCollection"
         assert collection["values"]
+
+
+# One Person per subject without an input NIDM (#33).
+def _persons(g):
+    return {
+        n for p in (RDF.type, RDFS_TYPE) for n in g.subjects(p, PROV.Person)
+    }
+
+
+def _subject_agents_of_derivatives(g):
+    """The agent in the sio:Subject role of each activity that has one (the
+    derivative activities; csv2nidm's own export activity has none)."""
+    return [
+        g.value(assoc, PROV.agent)
+        for act in sorted(set(g.subjects(PROV.qualifiedAssociation, None)))
+        for assoc in g.objects(act, PROV.qualifiedAssociation)
+        if g.value(assoc, PROV.hadRole) == SIO.Subject
+    ]
+
+
+class TestMergeSubjectPersons:
+    def _graph(self, n=3, subject="51209"):
+        g = rdflib.Graph()
+        g.parse(data=iqm_nidm_ttl([f"/x/{i}.json" for i in range(n)], subject),
+                format="turtle")
+        return g
+
+    def test_persons_of_one_subject_become_one(self):
+        g = self._graph(3)
+        assert len(_persons(g)) == 3
+
+        assert merge_subject_persons(g) == 2
+
+        (person,) = _persons(g)
+        assert set(g.objects(person, NDAR.src_subject_id)) == {
+            rdflib.Literal("51209", datatype=rdflib.XSD.string)
+        }
+        # Every record's subject association points at the one Person.
+        assert _subject_agents_of_derivatives(g) == [person] * 3
+
+    def test_the_kept_person_is_the_same_on_every_run(self):
+        kept = set()
+        for _ in range(2):
+            g = self._graph(3)
+            merge_subject_persons(g)
+            kept |= _persons(g)
+        assert kept == {NIIRI["iqm-person-0"]}
+
+    def test_a_single_person_is_left_as_it_is(self):
+        g = self._graph(1)
+        before = set(g)
+        assert merge_subject_persons(g) == 0
+        assert set(g) == before
+
+    def test_persons_of_different_subjects_stay_apart(self):
+        g = self._graph(2, subject="a")
+        text = iqm_nidm_ttl(["/y/0.json", "/y/1.json"], "b")
+        for old, new in (("iqm-person-", "b-person-"), ("der-act-", "b-act-"),
+                         ("der-ent-", "b-ent-")):
+            text = text.replace(f"niiri:{old}", f"niiri:{new}")
+        g.parse(data=text, format="turtle")
+        assert len(_persons(g)) == 4
+
+        assert merge_subject_persons(g) == 2
+
+        ids = sorted(str(i) for p in _persons(g)
+                     for i in g.objects(p, NDAR.src_subject_id))
+        assert ids == ["a", "b"]
+
+    def test_write_iqm_nidm_writes_one_person(self, tmp_path):
+        iqm = _write(tmp_path / "iqm.ttl",
+                     iqm_nidm_ttl([f"/x/{i}.json" for i in range(3)]))
+        out = tmp_path / "nidm.ttl"
+
+        write_iqm_nidm(iqm, out)
+
+        g = rdflib.Graph()
+        g.parse(out, format="turtle")
+        assert len(_persons(g)) == 1
+        assert len(set(_subject_agents_of_derivatives(g))) == 1
+
+
+@needs_csv2nidm
+def test_no_input_nidm_has_one_person_for_the_subject(tmp_path, logger, monkeypatch):
+    """Three IQM JSONs of sub-51209 through the real csv2nidm: one Person,
+    which every derivative activity names as its subject."""
+    monkeypatch.setenv("PYTHONHASHSEED", "1")
+    ok, ttl = _run(tmp_path, SES1_STEMS, tmp_path / "no_nidm", logger)
+    assert ok is True
+
+    g = rdflib.Graph()
+    g.parse(ttl, format="turtle")
+    (person,) = _persons(g)
+    assert [str(i) for i in g.objects(person, NDAR.src_subject_id)] == ["51209"]
+    assert _subject_agents_of_derivatives(g) == [person] * len(SES1_STEMS)
+    assert sorted(_linked_images(ttl)) == sorted(f"{s}.json" for s in SES1_STEMS)

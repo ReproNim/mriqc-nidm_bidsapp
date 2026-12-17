@@ -33,6 +33,7 @@ NIDM = Namespace("http://purl.org/nidash/nidm#")
 DCT = Namespace("http://purl.org/dc/terms/")
 SIO = Namespace("http://semanticscience.org/ontology/sio.owl#")
 BIDS = Namespace("http://bids.neuroimaging.io/")
+NDAR = Namespace("https://ndar.nih.gov/api/datadictionary/v2/dataelement/")
 # The IQM properties' namespace (json_to_csv's software url). csv2nidm 4.x
 # binds the prefix mriqc to it. csv2nidm 5.0.0 builds its output with
 # rdflib's Graph.__add__, which binds the prefixes of both operands by
@@ -247,11 +248,54 @@ def serialize_nidm(graph: Graph, destination: Path) -> None:
     graph.serialize(destination=str(destination), format="turtle")
 
 
+def merge_subject_persons(graph: Graph) -> int:
+    """
+    Reduce the Persons that share one ndar:src_subject_id to a single Person.
+
+    csv2nidm mints a prov:Person for every CSV row, so a subject with N IQM
+    records has N Persons with the same subject id, each tied to its own
+    record by a sio:Subject association. Tools that look a subject up by its
+    Person (PyNIDM's GetParticipantUUIDsForProject, GetDerivativesDataForSubject)
+    then find one record of N, or none. The Person with the smallest IRI is
+    kept; every triple that pointed at another one is re-pointed to it, as
+    merge_iqms_into_nidm does for the input participant, and the others are
+    removed.
+
+    Persons without a subject id are left alone.
+
+    Args:
+        graph: csv2nidm's IQM graph; changed in place
+
+    Returns:
+        Number of Persons removed
+    """
+    by_id: Dict[str, List[URIRef]] = {}
+    for rdf_type in (RDF.type, RDFS_TYPE):
+        for person in graph.subjects(rdf_type, PROV.Person):
+            for subject_id in graph.objects(person, NDAR.src_subject_id):
+                persons = by_id.setdefault(str(subject_id), [])
+                if person not in persons:
+                    persons.append(person)
+
+    removed = 0
+    for persons in by_id.values():
+        keep, *others = sorted(persons)
+        for person in others:
+            for s, p in list(graph.subject_predicates(person)):
+                graph.remove((s, p, person))
+                graph.add((s, p, keep))
+            graph.remove((person, None, None))
+            removed += 1
+    return removed
+
+
 def write_iqm_nidm(iqm_ttl: Path, output_ttl: Path) -> None:
     """Write csv2nidm's IQM graph to output_ttl as the subject's NIDM (the
-    case without an input NIDM), through serialize_nidm."""
+    case without an input NIDM), through serialize_nidm, with one Person per
+    subject id instead of one per IQM record."""
     graph = Graph()
     graph.parse(iqm_ttl, format="turtle")
+    merge_subject_persons(graph)
     serialize_nidm(graph, output_ttl)
 
 
@@ -417,5 +461,6 @@ __all__ = [
     "check_iqm_records",
     "fix_csv2nidm_types",
     "merge_iqms_into_nidm",
+    "merge_subject_persons",
     "restore_bids_labels",
 ]
