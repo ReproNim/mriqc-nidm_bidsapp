@@ -132,6 +132,20 @@ def attached_short_modalities(arg: str) -> Optional[str]:
     return None
 
 
+def has_empty_modalities_value(extra_args: List[str]) -> bool:
+    """True if any token gives -m/--modalities an empty value (``-m=``, ``--mod=``).
+
+    Looks at every token, not only the one that wins in ``parse_mriqc_args``:
+    MRIQC rejects an empty value wherever it appears.
+    """
+    for arg in extra_args:
+        if attached_short_modalities(arg) == "":
+            return True
+        if is_modalities_flag(arg) and arg.endswith("="):
+            return True
+    return False
+
+
 def is_bare_short_modalities(arg: str) -> bool:
     """True for ``-m`` and for ``-m`` ending a cluster of value-less short flags (``-fm``)."""
     return (
@@ -465,6 +479,7 @@ __all__ = [
     "MRIQC_OPTIONS_VERSION",
     "PassThroughKey",
     "attached_short_modalities",
+    "has_empty_modalities_value",
     "is_bare_short_modalities",
     "mriqc_spelling",
     "owned_mriqc_option",

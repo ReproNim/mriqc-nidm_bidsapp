@@ -33,6 +33,7 @@ from .mriqc.mriqc_runner import MRIQCWrapper, is_dwi_iqm_json, is_iqm_json
 from .utils import (
     normalize_label,
     owned_mriqc_option,
+    has_empty_modalities_value,
     parse_mriqc_args,
     setup_logging,
     create_dataset_description,
@@ -980,10 +981,6 @@ MRIQC Arguments:
             f"{owned[0]} cannot be passed through to MRIQC: the app owns "
             f"that option. Use {owned[1]} instead."
         )
-    # An empty -m value (-m=, --modalities=) is not a modality; MRIQC rejects
-    # it, but the gate would otherwise replace it before MRIQC sees it.
-    if parse_mriqc_args(mriqc_extra_args).get("modalities") == "":
-        parser.error("argument -m/--modalities: expected a modality, got an empty value")
     for dest, name in _PATH_ARGUMENTS:
         value = getattr(args, dest)
         if value is None:
@@ -1002,6 +999,10 @@ MRIQC Arguments:
     # images and then leave every one of their IQMs out of nidm.ttl. -m is
     # only used when the app runs MRIQC.
     runs_mriqc = not (args.skip_mriqc or args.mriqc_output_dir)
+    # An empty -m value (-m=, --modalities=) is not a modality. MRIQC rejects
+    # it, but the voxel-size gate could replace it before MRIQC sees it.
+    if runs_mriqc and has_empty_modalities_value(mriqc_extra_args):
+        parser.error("argument -m/--modalities: expected a modality, got an empty value")
     if (
         runs_mriqc
         and not args.skip_nidm_conversion
