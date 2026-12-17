@@ -133,17 +133,30 @@ def attached_short_modalities(arg: str) -> Optional[str]:
 
 
 def has_empty_modalities_value(extra_args: List[str]) -> bool:
-    """True if any token gives -m/--modalities an empty value (``-m=``, ``--mod=``).
+    """True if any token gives -m/--modalities an empty value.
 
-    Looks at every token, not only the one that wins in ``parse_mriqc_args``:
-    MRIQC rejects an empty value wherever it appears.
+    Covers ``-m=`` and ``--mod=``, and an empty separate token (``-m ""``, as an
+    empty shell variable gives). Looks at every occurrence, not only the one
+    that wins in ``parse_mriqc_args``: MRIQC rejects an empty value wherever
+    it appears. The parsed result is checked as well.
     """
-    for arg in extra_args:
+    for i, arg in enumerate(extra_args):
         if attached_short_modalities(arg) == "":
             return True
         if is_modalities_flag(arg) and arg.endswith("="):
             return True
-    return False
+        takes_values = (
+            is_modalities_flag(arg) or is_bare_short_modalities(arg)
+            or attached_short_modalities(arg)
+        )
+        if takes_values:
+            # The separate value tokens that follow, up to the next option.
+            for value in extra_args[i + 1:]:
+                if value.startswith("-"):
+                    break
+                if value == "":
+                    return True
+    return parse_mriqc_args(extra_args).get("modalities") == ""
 
 
 def is_bare_short_modalities(arg: str) -> bool:

@@ -324,6 +324,9 @@ class TestModalitiesSpelling:
         # Refused wherever it is, not only when it is the last one.
         ["-m=", "-m", "T1w"], ["-m", "T1w", "-m="],
         ["--mod=", "--modalities", "T1w"], ["-fm=", "-mT1w"],
+        # An empty shell variable gives an empty separate token.
+        ["-m", ""], ["--modalities", ""], ["-m", "", "-m", "T1w"],
+        ["-m", "T1w", "-m", ""], ["-m", "T1w", ""], ["-mT1w", ""],
     ])
     def test_empty_modalities_value_is_a_usage_error(
         self, tmp_path, monkeypatch, capsys, empty
