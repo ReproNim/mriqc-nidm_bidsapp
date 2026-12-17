@@ -23,6 +23,20 @@ from ..utils import BIDS_VERSION
 logger = logging.getLogger("mriqc-nidm.wrapper")
 
 
+def _flag_with_value(flag: str, value: Any) -> List[str]:
+    """The command-line tokens for an option and one value.
+
+    A value that starts with ``-`` (from ``--notrack=-mdwi``) goes on as one
+    ``--option=value`` token: as a separate token MRIQC would read it as an
+    option of its own. A value typed as a separate token cannot start with
+    ``-``, so this only affects the inline form.
+    """
+    value = str(value)
+    if value.startswith("-"):
+        return [f"{'--modalities' if flag == '-m' else flag}={value}"]
+    return [flag, value]
+
+
 def is_iqm_json(path: Path) -> bool:
     """True for an MRIQC IQM JSON, False for the *_timeseries.json confounds
     sidecars MRIQC writes next to them (metadata, not IQM values)."""
@@ -177,7 +191,10 @@ class MRIQCWrapper:
         if modalities and modalities is not True:
             if isinstance(modalities, str):
                 modalities = [modalities]
-            cmd.extend(["-m", *modalities])
+            if len(modalities) == 1:
+                cmd.extend(_flag_with_value("-m", modalities[0]))
+            else:
+                cmd.extend(["-m", *modalities])
 
         # Performance parameters
         if nprocs is not None:
@@ -203,15 +220,18 @@ class MRIQCWrapper:
             if key == "mem":
                 if mem_gb is None:
                     # Only use mem kwarg if mem_gb was not set
-                    cmd.extend(["--mem", str(value)])
+                    cmd.extend(_flag_with_value("--mem", value))
                 # else: Skip - mem_gb parameter takes precedence
                 continue
             elif value is True:
                 cmd.append(flag)
             elif isinstance(value, list):
-                cmd.extend([flag, *map(str, value)])
+                if len(value) == 1:
+                    cmd.extend(_flag_with_value(flag, value[0]))
+                else:
+                    cmd.extend([flag, *map(str, value)])
             elif value is not False and value is not None:
-                cmd.extend([flag, str(value)])
+                cmd.extend(_flag_with_value(flag, value))
 
         return cmd
 

@@ -96,8 +96,9 @@ def is_modalities_flag(arg: str) -> bool:
     MRIQC's argparse accepts any unambiguous prefix of a long option. Of its
     options (MRIQC 25.0.0rc0) only --modalities starts with "mo", so every
     prefix from --mo on is --modalities; --m is ambiguous with --mem and
-    --min-*-length. The =value forms count too. -m<value> and -m=<value>
-    are not recognised.
+    --min-*-length. The =value forms count too. The short option with its
+    value attached (-mT1w, -m=T1w) is a separate case, see
+    ``attached_short_modalities``.
     """
     if arg == "-m":
         return True
@@ -105,6 +106,18 @@ def is_modalities_flag(arg: str) -> bool:
         return False
     name = arg[2:].partition("=")[0]
     return len(name) >= 2 and "modalities".startswith(name)
+
+
+def attached_short_modalities(arg: str) -> Optional[str]:
+    """The value of ``-m<value>`` or ``-m=<value>``, or None for any other token.
+
+    MRIQC's argparse reads ``-mT1w`` and ``-m=T1w`` as ``-m T1w``. A bare
+    ``-m`` and the long spellings are not attached forms.
+    """
+    if arg.startswith("-m") and not arg.startswith("--") and len(arg) > 2:
+        value = arg[2:]
+        return value[1:] if value.startswith("=") else value
+    return None
 
 
 # MRIQC's long options as its parser spells them. Taken from mriqc/cli/parser.py
@@ -274,6 +287,20 @@ def parse_mriqc_args(extra_args: List[str]) -> Dict[str, Any]:
         if is_modalities_flag(arg):
             _, eq, inline = arg.partition("=")
             arg = "--modalities" + eq + inline
+        else:
+            attached = attached_short_modalities(arg)
+            if attached:
+                # -mT1w and -m=T1w: the first value is part of the token; more
+                # may follow as separate tokens (-mT1w bold).
+                values = [attached]
+                i += 1
+                while i < len(extra_args) and not extra_args[i].startswith("-"):
+                    values.append(extra_args[i])
+                    i += 1
+                mriqc_kwargs[PassThroughKey("modalities", "--modalities")] = (
+                    values[0] if len(values) == 1 else values
+                )
+                continue
         if not arg.startswith("--"):
             i += 1
             continue
@@ -411,6 +438,7 @@ __all__ = [
     "MRIQC_LONG_OPTIONS",
     "MRIQC_OPTIONS_VERSION",
     "PassThroughKey",
+    "attached_short_modalities",
     "mriqc_spelling",
     "owned_mriqc_option",
     "parse_mriqc_args",

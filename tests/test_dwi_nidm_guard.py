@@ -299,7 +299,14 @@ class TestModalitiesSpelling:
         assert not _is_modalities_flag(arg)
 
     @pytest.mark.parametrize("extra", [
+        ["-mdwi"], ["-m=dwi"], ["-mT1w", "dwi"],
+    ])
+    def test_attached_short_form_is_an_explicit_request(self, extra):
+        assert _explicit_dwi_request(extra)
+
+    @pytest.mark.parametrize("extra", [
         # The last -m/--modalities wins in MRIQC, and it asks for no dwi.
+        ["-mdwi", "-mT1w"],
         ["-m", "dwi", "--mod", "T1w"],
         ["--mod=dwi", "-m", "T1w", "bold"],
         ["-m", "dwi", "-m", "T1w"],

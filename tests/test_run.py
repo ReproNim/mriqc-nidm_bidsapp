@@ -62,6 +62,18 @@ class TestParseMriqcArgs:
     def test_parse_short_modalities_flag(self):
         assert parse_mriqc_args(["-m", "T1w", "bold"]) == {"modalities": ["T1w", "bold"]}
 
+    @pytest.mark.parametrize("typed, expected", [
+        (["-mT1w"], "T1w"),
+        (["-m=T1w"], "T1w"),
+        (["-mT1w", "bold"], ["T1w", "bold"]),
+        (["-m=T1w", "bold", "--nprocs", "2"], ["T1w", "bold"]),
+        # The last of -m and its attached forms wins, as in MRIQC.
+        (["-m", "dwi", "-mT1w"], "T1w"),
+        (["-mT1w", "-m", "dwi"], "dwi"),
+    ])
+    def test_parse_attached_short_modalities(self, typed, expected):
+        assert parse_mriqc_args(typed)["modalities"] == expected
+
     def test_parse_equals_form(self):
         args = ["--bids-filter-file=/x/my_filter.json", "--mem=16G"]
         assert parse_mriqc_args(args) == {
