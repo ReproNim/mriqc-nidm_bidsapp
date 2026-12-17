@@ -980,6 +980,10 @@ MRIQC Arguments:
             f"{owned[0]} cannot be passed through to MRIQC: the app owns "
             f"that option. Use {owned[1]} instead."
         )
+    # An empty -m value (-m=, --modalities=) is not a modality; MRIQC rejects
+    # it, but the gate would otherwise replace it before MRIQC sees it.
+    if parse_mriqc_args(mriqc_extra_args).get("modalities") == "":
+        parser.error("argument -m/--modalities: expected a modality, got an empty value")
     for dest, name in _PATH_ARGUMENTS:
         value = getattr(args, dest)
         if value is None:

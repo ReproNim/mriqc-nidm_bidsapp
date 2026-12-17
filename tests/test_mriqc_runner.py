@@ -274,6 +274,8 @@ class TestMRIQCWrapperCommands:
         (["-mT1w"], ["-m", "T1w"]),
         (["-m=T1w"], ["-m", "T1w"]),
         (["-mT1w", "bold"], ["-m", "T1w", "bold"]),
+        (["-fmdwi"], ["-m", "dwi"]),
+        (["-fm", "T1w"], ["-m", "T1w"]),
         # An inline value that starts with - stays one token with its option.
         (["--notrack=-mdwi"], ["--notrack=-mdwi"]),
         (["--verbose-reports=-mdwi"], ["--verbose-reports=-mdwi"]),

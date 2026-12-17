@@ -133,6 +133,8 @@ class TestExplicitDwiRequest:
         ["--mod", "T1w", "-m", "dwi"],
         ["-m", "T1w", "-m", "dwi"],
         ["--modalities", "bold", "--nprocs", "2", "--mo=dwi"],
+        # -m after MRIQC's value-less short flag -f: argparse reads -f -m dwi.
+        ["-fmdwi"], ["-fm", "dwi"], ["-fm=dwi"],
     ])
     def test_is_a_usage_error_with_nidm_conversion(
         self, tmp_path, monkeypatch, capsys, modalities
@@ -316,6 +318,19 @@ class TestModalitiesSpelling:
     ])
     def test_not_an_explicit_request(self, extra):
         assert not _explicit_dwi_request(extra)
+
+    @pytest.mark.parametrize("empty", ["-m=", "--modalities=", "--mod="])
+    def test_empty_modalities_value_is_a_usage_error(
+        self, tmp_path, monkeypatch, capsys, empty
+    ):
+        bids_dir, out_dir = _bids(tmp_path / "bids"), tmp_path / "out"
+        monkeypatch.setattr(sys, "argv", _argv(bids_dir, out_dir, empty))
+        with patch("src.run.MRIQCWrapper") as wrapper:
+            with pytest.raises(SystemExit) as exc:
+                main()
+        assert exc.value.code == 2
+        wrapper.assert_not_called()
+        assert "empty value" in capsys.readouterr().err
 
     def test_skip_mriqc_with_dwi_is_not_a_usage_error(
         self, tmp_path, monkeypatch, caplog
