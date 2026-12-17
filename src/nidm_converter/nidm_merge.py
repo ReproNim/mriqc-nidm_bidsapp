@@ -254,14 +254,19 @@ def merge_subject_persons(graph: Graph) -> int:
 
     csv2nidm mints a prov:Person for every CSV row, so a subject with N IQM
     records has N Persons with the same subject id, each tied to its own
-    record by a sio:Subject association. Tools that look a subject up by its
-    Person (PyNIDM's GetParticipantUUIDsForProject, GetDerivativesDataForSubject)
-    then find one record of N, or none. The Person with the smallest IRI is
-    kept; every triple that pointed at another one is re-pointed to it, as
-    merge_iqms_into_nidm does for the input participant, and the others are
-    removed.
+    record by a sio:Subject association. A lookup that starts from the
+    subject's Person, such as PyNIDM's GetDerivativesDataForSubject, then
+    found one record of N. With one Person it finds all of them. This does
+    not make PyNIDM's GetParticipantUUIDsForProject list the subject: that
+    query starts from nidm:Session nodes, which this graph does not have.
 
-    Persons without a subject id are left alone.
+    The Person with the smallest IRI is kept; every triple that pointed at
+    another one is re-pointed to it, as merge_iqms_into_nidm does for the
+    input participant, and the others are removed with all their own
+    properties (the kept Person keeps its own).
+
+    Persons without a subject id, and Persons with more than one, are left
+    alone.
 
     Args:
         graph: csv2nidm's IQM graph; changed in place
@@ -270,12 +275,15 @@ def merge_subject_persons(graph: Graph) -> int:
         Number of Persons removed
     """
     by_id: Dict[str, List[URIRef]] = {}
-    for rdf_type in (RDF.type, RDFS_TYPE):
-        for person in graph.subjects(rdf_type, PROV.Person):
-            for subject_id in graph.objects(person, NDAR.src_subject_id):
-                persons = by_id.setdefault(str(subject_id), [])
-                if person not in persons:
-                    persons.append(person)
+    people = {
+        person
+        for rdf_type in (RDF.type, RDFS_TYPE)
+        for person in graph.subjects(rdf_type, PROV.Person)
+    }
+    for person in sorted(people):
+        ids = {str(i) for i in graph.objects(person, NDAR.src_subject_id)}
+        if len(ids) == 1:
+            by_id.setdefault(ids.pop(), []).append(person)
 
     removed = 0
     for persons in by_id.values():

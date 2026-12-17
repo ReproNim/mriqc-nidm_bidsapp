@@ -1667,6 +1667,13 @@ def _subject_agents_of_derivatives(g):
     ]
 
 
+PREFIXES_FOR_PERSONS = """
+@prefix ndar: <https://ndar.nih.gov/api/datadictionary/v2/dataelement/> .
+@prefix niiri: <http://iri.nidash.org/> .
+@prefix prov: <http://www.w3.org/ns/prov#> .
+"""
+
+
 class TestMergeSubjectPersons:
     def _graph(self, n=3, subject="51209"):
         g = rdflib.Graph()
@@ -1687,7 +1694,7 @@ class TestMergeSubjectPersons:
         # Every record's subject association points at the one Person.
         assert _subject_agents_of_derivatives(g) == [person] * 3
 
-    def test_the_kept_person_is_the_same_on_every_run(self):
+    def test_the_kept_person_is_the_smallest_iri_so_the_result_is_deterministic(self):
         kept = set()
         for _ in range(2):
             g = self._graph(3)
@@ -1715,6 +1722,25 @@ class TestMergeSubjectPersons:
         ids = sorted(str(i) for p in _persons(g)
                      for i in g.objects(p, NDAR.src_subject_id))
         assert ids == ["a", "b"]
+
+    def test_person_with_two_subject_ids_is_left_alone(self):
+        """A Person in two id groups must not be deleted by one group and
+        kept by another, which would leave a dangling IRI."""
+        g = rdflib.Graph()
+        g.parse(data=PREFIXES_FOR_PERSONS + """
+            niiri:p1 a prov:Agent, prov:Person ; ndar:src_subject_id "x" .
+            niiri:p2 a prov:Agent, prov:Person ;
+                ndar:src_subject_id "x", "y" .
+            niiri:p3 a prov:Agent, prov:Person ; ndar:src_subject_id "y" .
+            niiri:a1 prov:agent niiri:p1 . niiri:a2 prov:agent niiri:p2 .
+            niiri:a3 prov:agent niiri:p3 .
+        """, format="turtle")
+
+        assert merge_subject_persons(g) == 0
+
+        assert _persons(g) == {NIIRI.p1, NIIRI.p2, NIIRI.p3}
+        assert {g.value(a, PROV.agent) for a in (NIIRI.a1, NIIRI.a2, NIIRI.a3)} \
+            == {NIIRI.p1, NIIRI.p2, NIIRI.p3}
 
     def test_write_iqm_nidm_writes_one_person(self, tmp_path):
         iqm = _write(tmp_path / "iqm.ttl",
