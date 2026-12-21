@@ -484,17 +484,14 @@ def _gate_mriqc_inputs(
 
 
 def _processing_summary(subject_dir: Path) -> dict:
-    """The subject's processing_summary.json, or {} if it is absent or unreadable."""
-    path = subject_dir / "processing_summary.json"
-    if not path.is_file():
-        return {}
-    try:
-        return json.loads(path.read_text())
-    except (json.JSONDecodeError, OSError) as e:
-        logging.getLogger("mriqc-nidm").warning(
-            f"Could not read {path}, starting a new one: {e}"
-        )
-        return {}
+    """The subject's processing_summary.json, or {} if it cannot be read.
+
+    The same reader the NIDM stage uses, so the two agree on what counts as
+    unreadable; here an unreadable file means the merge starts a new one
+    rather than losing the retry's own record too.
+    """
+    summary, _ = _read_processing_summary(subject_dir / "processing_summary.json")
+    return summary or {}
 
 
 def _update_processing_summary(subject_dir: Path, patch: dict) -> None:
@@ -516,6 +513,7 @@ def _retry_without_unratable(
     bids_dir: Path,
     mriqc_kwargs: dict,
     new_crashfiles: set,
+    mriqc_dir: Path,
     filter_file: Path,
     subject_dir: Path,
     logger: logging.Logger,
@@ -536,14 +534,19 @@ def _retry_without_unratable(
     Records the excluded images in the subject's processing_summary.json
     whenever a retry is made.
     """
+    if not new_crashfiles:
+        # Nothing to go on. Either MRIQC failed before any node crashed, or a
+        # version of it writes crashfiles somewhere other than this logs/
+        # directory, in which case containment has quietly stopped working
+        # and only this line will say so.
+        logger.warning(
+            f"MRIQC left no new crashfile in {mriqc_dir / 'logs'}, so there is "
+            f"nothing to say which image it failed on for sub-{subject_id}"
+        )
+        return None
     unratable = unratable_anat_inputs(new_crashfiles, bids_dir)
     if not unratable:
         return None
-    for path in unratable:
-        logger.warning(
-            f"MRIQC could not rate {path.name} ({crashes.SEEM_EMPTY}); "
-            "rerunning the session without it"
-        )
 
     kwargs, requested, user_filters, task_id, run_id = _mriqc_query(mriqc_kwargs)
     try:
@@ -575,11 +578,21 @@ def _retry_without_unratable(
         )
         return None
 
+    # What was actually left out, which is not every image the crashfiles
+    # named: one naming an image MRIQC was not selecting for this subject
+    # changes nothing, and the summary must not claim it was excluded.
+    excluded = [path for path, _ in gate.too_coarse]
+    for path in excluded:
+        logger.warning(
+            f"MRIQC could not rate {path.name} ({crashes.SEEM_EMPTY}); "
+            "rerunning the session without it"
+        )
+
     already = _processing_summary(subject_dir)
     _update_processing_summary(subject_dir, {
         "inputs_mriqc_could_not_rate": sorted(
             path.relative_to(Path(bids_dir).absolute()).as_posix()
-            for path in unratable
+            for path in excluded
         ),
         # The voxel-size gate may already have dropped a suffix; this adds the
         # ones left with no ratable image, it does not replace them.
@@ -1345,6 +1358,7 @@ MRIQC Arguments:
                             bids_dir=args.bids_dir,
                             mriqc_kwargs=run_kwargs,
                             new_crashfiles=crashfiles(mriqc_dir) - before,
+                            mriqc_dir=mriqc_dir,
                             filter_file=(
                                 mriqc_wrapper.work_dir / f"{filter_name}_retry.json"
                             ),
@@ -1376,6 +1390,10 @@ MRIQC Arguments:
                                 f"MRIQC failed again for sub-{subject_id} after "
                                 f"leaving out the image it could not rate: {e}"
                             )
+                            # process_participant records a failure itself for
+                            # the exceptions it catches; one it does not catch
+                            # would leave the participant in neither list.
+                            mriqc_wrapper.record_failure(subject_id, session_id)
                             mriqc_ok = False
                 # False means MRIQC exited non-zero or wrote no IQM JSON. Any
                 # JSONs it did write are a partial set (T1w written, bold

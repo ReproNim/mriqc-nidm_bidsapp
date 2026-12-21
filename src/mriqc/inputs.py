@@ -1,9 +1,9 @@
-"""Leaving T1w/T2w images over a voxel size limit out of MRIQC (opt-in).
+"""Leaving T1w/T2w images out of MRIQC: by voxel size (opt-in), or by name.
 
 MRIQC 25 stops with "Input inhomogeneity-corrected data seem empty" when the
 tissue segmentation of an anatomical image finds no white matter it is
 confident about (no voxel with a white matter probability of at least 0.9
-survives one erosion), and the whole session then fails. An image whose
+survives one erosion), and the whole session fails with it. An image whose
 contrast it cannot separate into tissues can do that, and so can a thin
 slab. Voxel size does not
 cause it, but it can single such images out: ABIDE II UCLA_Long's
@@ -12,6 +12,12 @@ cause it, but it can single such images out: ABIDE II UCLA_Long's
 T1w resampled onto its grid is rated). ``--max-voxel-size`` uses the limit
 the sibling ANTs and FreeSurfer apps use (any dimension, in mm), but is off
 by default here.
+
+Because voxel size only stands in for the cause, the failure is also
+contained after the fact: when MRIQC does fail this way, the image is read
+out of its crashfile (src/mriqc/crashes.py) and ``exclude_anat_inputs``
+below splits the session's images by name instead of by measurement, for one
+rerun without it. Both routes end in the same filter machinery.
 
 MRIQC cannot filter on voxel size, so the gate reads the T1w/T2w headers
 itself and hands MRIQC a ``--bids-filter-file`` that selects exactly the

@@ -134,7 +134,7 @@ output_dir/
 ├── dataset_description.json     # derivative root, written once
 └── sub-{id}/                    # [/ses-{label}/] when --session-label is given
     ├── nidm.ttl                 # input NIDM + this app's MRIQC metrics
-    ├── processing_summary.json  # images left out (--max-voxel-size, dwi IQMs)
+    ├── processing_summary.json  # images left out (crash containment, --max-voxel-size, dwi IQMs)
     └── mriqc/                   # MRIQC outputs (IQM JSON, HTML reports, logs)
         └── sub-{id}/
             └── [ses-{label}/]
@@ -180,17 +180,35 @@ one.
 
 MRIQC 25 stops with "Input inhomogeneity-corrected data seem empty" when the
 tissue segmentation of a T1w or T2w image finds no white matter it is
-confident about, and the whole session then fails. An image whose contrast
-it cannot separate into tissues can do that, and so can a thin slab. ABIDE II
-UCLA_Long's `acq-hires` T1w (1.5 x 1.5 x 4 mm) is one: it fails because of its
-contrast, not its voxel size, while the same session's 1 mm T1w is rated.
+confident about, and without the containment below the whole session then
+fails, functional runs included. An image whose contrast it cannot separate
+into tissues can do that, and so can a thin slab. ABIDE II UCLA_Long's
+`acq-hires` T1w (1.5 x 1.5 x 4 mm) is one: it fails because of its contrast,
+not its voxel size, while the same session's 1 mm T1w is rated.
 
-MRIQC cannot be told to skip such an image, but when a dataset's failing
-images are its thick-slice ones, `--max-voxel-size` leaves them out (off by
-default; use 2 for UCLA_Long, the limit the sibling ANTs and FreeSurfer apps
-use). Before running MRIQC the app then reads the header of every T1w and
-T2w image of the subject or session and leaves out any with a voxel
-dimension above the limit:
+**After the fact.** MRIQC cannot be told in advance to skip such an image, so
+when it fails the app reads the crashfiles that run wrote under its output
+`logs/`, which name the image the exception text does not, and runs the
+session again once without it. The session keeps the IQMs of its other
+images, and `processing_summary.json` records the exclusion under
+`inputs_mriqc_could_not_rate`. This needs no flag and is always on.
+
+Nothing is left out on a guess. A crashfile of some other failure, one naming
+a path that is not a file in this dataset, one left behind by an earlier run
+(only the crashfiles the attempt itself added are read), a `.pklz` crashfile,
+which is a pickle and is reported rather than read, and a session with
+nothing left to rate once the image is out all leave the subject failed, as
+it was before. The rerun is made at most once, so a session with two images
+MRIQC cannot rate still fails; its crashfiles name both when MRIQC reaches
+both.
+
+**In advance.** When a dataset's failing images are its thick-slice ones,
+`--max-voxel-size` leaves them out before MRIQC starts, which saves the
+failed pass (off by default; use 2 for UCLA_Long, the limit the sibling ANTs
+and FreeSurfer apps use). Voxel size is a proxy for the cause rather than the
+cause, so it can also exclude an image MRIQC would have rated. The app then
+reads the header of every T1w and T2w image of the subject or session and
+leaves out any with a voxel dimension above the limit:
 
 - Only the modalities MRIQC is asked to run (`-m`/`--modalities`, default
   all) are checked, and with a filter file of your own only the images it

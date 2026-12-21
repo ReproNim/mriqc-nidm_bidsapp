@@ -38,8 +38,16 @@ logger = logging.getLogger("mriqc-nidm.crashes")
 # mriqc/interfaces/anatomical.py raises this when the harmonized image is empty.
 SEEM_EMPTY = "Input inhomogeneity-corrected data seem empty"
 
-# nipype's node directory name for the iterated input: the BIDS path with
-# every "/" replaced by "..", between "_in_file_" and "_metadata".
+# The line the node's working directory is on, and within it the node
+# directory name for the iterated input: the BIDS path with every "/"
+# replaced by "..", between "_in_file_" and "_metadata".
+#
+# The second pattern is quadratic in the length of an unbroken run of
+# non-whitespace text, because it restarts at every "_in_file_.." and scans
+# lazily from there: measured on synthetic input, 176 KB of repeated
+# "_in_file_.." with no whitespace took 26.6 s, four times longer per
+# doubling. Matching inside one line keeps it to a path's length.
+_WORKING_DIRECTORY = re.compile(r"^Working directory:[ \t]*(\S+)[ \t]*$", re.M)
 _IN_FILE = re.compile(r"_in_file_(\.\.[^/\s]*?\.nii(?:\.gz)?)_metadata")
 
 # Crashfile formats nipype writes. A .pklz is a pickle: reading it would mean
@@ -48,13 +56,20 @@ _TEXT_SUFFIXES = (".txt", ".rst")
 
 
 def crashfiles(mriqc_output_dir: Path) -> Set[Path]:
-    """Every nipype crashfile under ``mriqc_output_dir``'s ``logs/`` directories.
+    """Every nipype crashfile in ``mriqc_output_dir``'s own ``logs/``.
 
     Call it before and after an MRIQC run and take the difference: MRIQC does
     not clear ``logs/``, so a crashfile left by an earlier run of the app would
     otherwise be read as this run's failure.
+
+    Only that one directory is read, not the whole tree: it is where MRIQC 25
+    writes them (its output root, which the app gives per subject), and
+    walking the tree would cost every subject a pass over all the others when
+    ``--mriqc-output-dir`` points at a shared one. A version that writes them
+    elsewhere therefore yields nothing here, which the caller reports rather
+    than passing over in silence.
     """
-    return set(Path(mriqc_output_dir).rglob("logs/crash-*"))
+    return set((Path(mriqc_output_dir) / "logs").glob("crash-*"))
 
 
 def unratable_anat_input(crashfile: Path, bids_dir: Path) -> Optional[Path]:
@@ -77,7 +92,8 @@ def unratable_anat_input(crashfile: Path, bids_dir: Path) -> Optional[Path]:
         return None
     if SEEM_EMPTY not in text:
         return None
-    match = _IN_FILE.search(text)
+    working_directory = _WORKING_DIRECTORY.search(text)
+    match = _IN_FILE.search(working_directory.group(1)) if working_directory else None
     if not match:
         logger.warning(
             f"{crashfile.name} is the \"{SEEM_EMPTY}\" crash but does not name "

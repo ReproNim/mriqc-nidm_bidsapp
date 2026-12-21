@@ -31,7 +31,8 @@ from src.mriqc.inputs import exclude_anat_inputs
 from src.mriqc.mriqc_runner import MRIQCWrapper
 from src.run import main
 
-from .test_mriqc_inputs import FINE, SLAB, _anat, _bids, _bold, _mriqc_selects
+from .test_mriqc_inputs import (FINE, SLAB, _anat, _bids, _bold, _image,
+                                _mriqc_selects)
 
 
 def crashfile_text(encoded_in_file: str, error: str = SEEM_EMPTY) -> str:
@@ -80,13 +81,6 @@ def ucla(tmp_path):
 
 class TestNamingTheImage:
     """The crashfile names the image; the error text does not."""
-
-    def test_the_error_text_alone_does_not_name_the_image(self, ucla):
-        # The premise of the whole change, measured on the reproduction run:
-        # no line of MRIQC's output carries both the message and the name.
-        bids, _, slab = ucla
-        message = f"RuntimeError: {SEEM_EMPTY}. MRIQC failed to process this dataset."
-        assert slab.name not in message
 
     def test_the_crashfile_names_the_image(self, ucla, tmp_path):
         bids, _, slab = ucla
@@ -141,9 +135,38 @@ class TestNamingTheImage:
         assert unratable_anat_input(crash, bids) is None
 
     def test_a_pickled_crashfile_is_not_unpickled(self, ucla, tmp_path):
+        # The bytes say everything a text crashfile would, so only the suffix
+        # check can refuse them: a .pklz whose content says nothing would
+        # pass this test with that check deleted.
         bids, _, _ = ucla
         crash = tmp_path / "crash-a.pklz"
-        crash.write_bytes(b"\x80\x04\x95 not a text crashfile")
+        crash.write_bytes(b"\x80\x04\x95" + crashfile_text(UCLA_ENCODED).encode())
+        assert unratable_anat_input(crash, bids) is None
+
+    def test_an_image_outside_the_anat_directory_is_not_mapped(self, tmp_path):
+        # The tail has to look like a BIDS anatomical. Without the datatype
+        # check a func or fmap path would resolve to a file under bids_dir
+        # and be excluded as though MRIQC had crashed on an anatomical.
+        bids = _bids(tmp_path / "bids")
+        bold = _bold(bids)
+        crash = tmp_path / "crash-a.txt"
+        crash.write_text(crashfile_text(
+            f"..bids..sub-01..ses-1..func..{bold.name}"))
+        assert bold.is_file()
+        assert unratable_anat_input(crash, bids) is None
+
+    def test_a_crashfile_with_no_working_directory_line_names_no_image(
+        self, ucla, tmp_path
+    ):
+        # The node path is read from that one line, not from the file at
+        # large, so that a megabyte of unbroken text cannot be scanned
+        # repeatedly. A crashfile shaped some other way is not guessed at.
+        bids, _, _ = ucla
+        crash = tmp_path / "crash-a.txt"
+        crash.write_text(
+            f"RuntimeError: {SEEM_EMPTY}.\n"
+            f"somewhere else: _in_file_{UCLA_ENCODED}_metadata_x\n"
+        )
         assert unratable_anat_input(crash, bids) is None
 
     def test_the_filename_starting_with_sub_does_not_confuse_the_mapping(
@@ -172,14 +195,19 @@ class TestNamingTheImage:
 
 
 class TestFindingCrashfiles:
-    def test_only_crash_files_under_logs_are_found(self, tmp_path):
-        out = tmp_path / "out"
-        (out / "sub-01" / "ses-1" / "mriqc" / "logs").mkdir(parents=True)
-        wanted = out / "sub-01" / "ses-1" / "mriqc" / "logs" / "crash-a.txt"
+    def test_only_crash_files_in_the_output_dirs_own_logs_are_found(self, tmp_path):
+        # Where MRIQC 25 writes them. Not the whole tree: with
+        # --mriqc-output-dir on a shared directory, walking it would cost
+        # every subject a pass over all the others.
+        mriqc_out = tmp_path / "out" / "sub-01" / "ses-1" / "mriqc"
+        (mriqc_out / "logs").mkdir(parents=True)
+        wanted = mriqc_out / "logs" / "crash-a.txt"
         wanted.write_text("x")
-        (out / "sub-01" / "ses-1" / "mriqc" / "logs" / "mriqc.log").write_text("x")
-        (out / "sub-01" / "crash-elsewhere.txt").write_text("x")
-        assert crashfiles(out) == {wanted}
+        (mriqc_out / "logs" / "mriqc.log").write_text("x")
+        (mriqc_out / "crash-elsewhere.txt").write_text("x")
+        (mriqc_out / "sub-01" / "logs").mkdir(parents=True)
+        (mriqc_out / "sub-01" / "logs" / "crash-deeper.txt").write_text("x")
+        assert crashfiles(mriqc_out) == {wanted}
 
     def test_the_difference_is_what_an_attempt_added(self, tmp_path):
         logs = tmp_path / "logs"
@@ -262,7 +290,14 @@ class TestMainContainsTheCrash:
             selected = _mriqc_selects(
                 bids, "01", "1", "T1w", filters.get("t1w", {})
             ) if "T1w" in (cmd[cmd.index("-m") + 1:] if "-m" in cmd else ["T1w"]) else []
+            anat = mriqc_out / "sub-01" / "ses-1" / "anat"
+            anat.mkdir(parents=True, exist_ok=True)
             if slab_crashes and "sub-01_ses-1_acq-hires_run-1_T1w.nii.gz" in selected:
+                # MRIQC writes each image's IQM JSON as that image finishes,
+                # so an image that is rated before the crash leaves one
+                # behind. The retry must run anyway rather than take the
+                # partial set for a finished one.
+                (anat / "sub-01_ses-1_run-1_T1w.json").write_text('{"cjv": 0.4}')
                 logs = mriqc_out / "logs"
                 logs.mkdir(parents=True, exist_ok=True)
                 (logs / f"crash-2026-measures.a0-{len(calls)}.txt").write_text(
@@ -270,9 +305,11 @@ class TestMainContainsTheCrash:
                     else crashfile_text(UCLA_ENCODED)
                 )
                 return subprocess.CompletedProcess(cmd, 1, "", f"{SEEM_EMPTY}.")
-            anat = mriqc_out / "sub-01" / "ses-1" / "anat"
-            anat.mkdir(parents=True, exist_ok=True)
             (anat / "sub-01_ses-1_run-1_T1w.json").write_text('{"cjv": 0.4}')
+            (mriqc_out / "sub-01" / "ses-1" / "func").mkdir(
+                parents=True, exist_ok=True)
+            (mriqc_out / "sub-01" / "ses-1" / "func"
+             / "sub-01_ses-1_task-rest_run-1_bold.json").write_text('{"fd_mean": 0.1}')
             return subprocess.CompletedProcess(cmd, 0, "", "")
 
         argv = ["run.py", str(bids), str(out), "participant",
@@ -300,6 +337,12 @@ class TestMainContainsTheCrash:
         assert _mriqc_selects(
             bids, "01", "1", "T1w", self._filters(calls[1])["t1w"]
         ) == [fine.name]
+        # The crashed attempt left an IQM JSON behind. The retry must run
+        # MRIQC rather than see that partial set and report success on it:
+        # the bold is only rated because it did.
+        assert (tmp_path / "out" / "sub-01" / "ses-1" / "mriqc" / "sub-01"
+                / "ses-1" / "func"
+                / "sub-01_ses-1_task-rest_run-1_bold.json").is_file()
 
     def test_the_excluded_image_is_recorded_in_the_processing_summary(
         self, ucla, tmp_path
@@ -489,3 +532,71 @@ class TestMainContainsTheCrash:
         [wrapper] = wrappers
         assert wrapper.results["failure"] == []
         assert wrapper.results["success"] == ["sub-01_ses-1"]
+
+    def test_the_gates_record_of_dropped_modalities_survives_the_retry(
+        self, tmp_path
+    ):
+        # The voxel-size gate drops T2w before MRIQC starts; the retry then
+        # drops T1w. Writing only the retry's own list would erase the gate's.
+        bids = _bids(tmp_path / "bids")
+        _anat(bids, "sub-01_ses-1_acq-hires_run-1_T1w.nii.gz", FINE)
+        _anat(bids, "sub-01_ses-1_T2w.nii.gz", SLAB)
+        _bold(bids)
+        code, calls = self._run(bids, tmp_path / "out", "--max-voxel-size", "2")
+        assert code == 0 and len(calls) == 2
+        summary = json.loads(
+            (tmp_path / "out" / "sub-01" / "ses-1"
+             / "processing_summary.json").read_text())
+        assert summary["modalities_not_run"] == ["T1w", "T2w"]
+
+    def test_a_crash_naming_an_image_of_another_session_is_not_retried(
+        self, tmp_path
+    ):
+        # A shared or stale MRIQC output directory can hold a crashfile for an
+        # image this run was never asked to rate. Rerunning would repeat the
+        # same command, and the summary would claim an exclusion that is not
+        # one.
+        bids = _bids(tmp_path / "bids")
+        _anat(bids, "sub-01_ses-1_acq-hires_run-1_T1w.nii.gz", FINE)
+        _anat(bids, "sub-01_ses-2_acq-hires_run-1_T1w.nii.gz", FINE, ses="2")
+        _bold(bids)
+        code, calls = self._run(
+            bids, tmp_path / "out",
+            crash_text=crashfile_text(
+                "..bids..sub-01..ses-2..anat..sub-01_ses-2_acq-hires_run-1_T1w.nii.gz"))
+        assert code == 1
+        assert len(calls) == 1
+        summary = json.loads(
+            (tmp_path / "out" / "sub-01" / "ses-1"
+             / "processing_summary.json").read_text()) if (
+            tmp_path / "out" / "sub-01" / "ses-1"
+            / "processing_summary.json").is_file() else {}
+        assert "inputs_mriqc_could_not_rate" not in summary
+
+    def test_no_rerun_when_the_image_was_the_only_thing_to_rate(self, tmp_path):
+        # Nothing is left once it is out, so a rerun would ask MRIQC for an
+        # empty set of modalities.
+        bids = _bids(tmp_path / "bids")
+        _anat(bids, "sub-01_ses-1_acq-hires_run-1_T1w.nii.gz", SLAB)
+        code, calls = self._run(bids, tmp_path / "out")
+        assert code == 1
+        assert len(calls) == 1
+
+    def test_a_run_filter_is_kept_when_the_retry_drops_the_whole_suffix(
+        self, tmp_path
+    ):
+        # --run-id is folded into the filter file rather than passed on, so a
+        # retry that writes no filter file hands MRIQC no run constraint and
+        # it rates the runs the user excluded.
+        bids = _bids(tmp_path / "bids")
+        _anat(bids, "sub-01_ses-1_acq-hires_run-1_T1w.nii.gz", SLAB)
+        _bold(bids)
+        _image(bids / "sub-01" / "ses-1" / "func"
+               / "sub-01_ses-1_task-rest_run-2_bold.nii.gz", FINE)
+        code, calls = self._run(bids, tmp_path / "out", "--run-id", "1")
+        assert code == 0 and len(calls) == 2
+        # The retry drops T1w entirely, so it adds no entity filter of its
+        # own; it must still write the file that carries the run constraint.
+        assert "--run-id" not in calls[1]
+        assert "--bids-filter-file" in calls[1]
+        assert self._filters(calls[1])["bold"]["run"] == ["1"]
