@@ -1338,18 +1338,27 @@ MRIQC Arguments:
                     # One anatomical MRIQC cannot rate fails the whole
                     # session, functional runs included. Leave that image out
                     # and rate the rest, once: a second failure is reported.
-                    retry_kwargs = _retry_without_unratable(
-                        subject_id=subject_id,
-                        session_id=session_id,
-                        bids_dir=args.bids_dir,
-                        mriqc_kwargs=run_kwargs,
-                        new_crashfiles=crashfiles(mriqc_dir) - before,
-                        filter_file=(
-                            mriqc_wrapper.work_dir / f"{filter_name}_retry.json"
-                        ),
-                        subject_dir=subject_dir,
-                        logger=logger,
-                    )
+                    try:
+                        retry_kwargs = _retry_without_unratable(
+                            subject_id=subject_id,
+                            session_id=session_id,
+                            bids_dir=args.bids_dir,
+                            mriqc_kwargs=run_kwargs,
+                            new_crashfiles=crashfiles(mriqc_dir) - before,
+                            filter_file=(
+                                mriqc_wrapper.work_dir / f"{filter_name}_retry.json"
+                            ),
+                            subject_dir=subject_dir,
+                            logger=logger,
+                        )
+                    except Exception as e:
+                        # This subject has already failed; working out what to
+                        # leave out must not take the other subjects with it.
+                        logger.error(
+                            f"Cannot work out what MRIQC could not rate for "
+                            f"sub-{subject_id}: {e}"
+                        )
+                        retry_kwargs = None
                     if retry_kwargs is not None:
                         # One attempt, one entry in the wrapper's results.
                         mriqc_wrapper.forget_failure(subject_id, session_id)

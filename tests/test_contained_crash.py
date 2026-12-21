@@ -428,6 +428,50 @@ class TestMainContainsTheCrash:
         assert code == 1
         assert len(calls) == 2
 
+    def test_working_out_the_retry_fails_only_its_own_subject(self, tmp_path):
+        # Everything else in the subject loop fails one subject and goes on.
+        # Deciding what to leave out must do the same, or one unreadable
+        # crashfile costs every later subject its MRIQC run.
+        bids = _bids(tmp_path / "bids")
+        for sub in ("01", "02"):
+            _anat(bids, f"sub-{sub}_ses-1_run-1_T1w.nii.gz", FINE, sub=sub)
+            _anat(bids, f"sub-{sub}_ses-1_acq-hires_run-1_T1w.nii.gz", SLAB, sub=sub)
+            _bold(bids, sub=sub)
+        calls = []
+
+        def fake_mriqc(cmd, **kwargs):
+            calls.append(list(cmd))
+            out = Path(cmd[2])
+            if "sub-01" in str(out):
+                logs = out / "logs"
+                logs.mkdir(parents=True, exist_ok=True)
+                (logs / f"crash-{len(calls)}.txt").write_text(
+                    crashfile_text(UCLA_ENCODED))
+                return subprocess.CompletedProcess(cmd, 1, "", f"{SEEM_EMPTY}.")
+            anat = out / "sub-02" / "ses-1" / "anat"
+            anat.mkdir(parents=True, exist_ok=True)
+            (anat / "sub-02_ses-1_run-1_T1w.json").write_text('{"cjv": 0.4}')
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        argv = ["run.py", str(bids), str(tmp_path / "out"), "participant",
+                "--participant-label", "01", "02", "--session-label", "1",
+                "--skip-nidm-conversion"]
+        with patch.object(sys, "argv", argv), \
+                patch.object(MRIQCWrapper, "_get_mriqc_version",
+                             return_value="25.0.0rc0"), \
+                patch("src.run.unratable_anat_inputs",
+                      side_effect=OSError("crashfile unreadable")), \
+                patch("src.mriqc.mriqc_runner.subprocess.run",
+                      side_effect=fake_mriqc):
+            code = main()
+        # sub-01 still fails, so the run reports a failure; what must not
+        # happen is the loop ending there.
+        assert code == 1
+        assert sum("sub-02" in str(cmd) for cmd in calls) == 1, \
+            "sub-02 still got its MRIQC run"
+        assert (tmp_path / "out" / "sub-02" / "ses-1" / "mriqc" / "sub-02"
+                / "ses-1" / "anat" / "sub-02_ses-1_run-1_T1w.json").is_file()
+
     def test_a_subject_rated_on_the_retry_is_not_also_counted_as_a_failure(
         self, ucla, tmp_path
     ):
