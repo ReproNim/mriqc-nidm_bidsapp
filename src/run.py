@@ -28,7 +28,9 @@ from pathlib import Path
 from typing import List, Optional, Tuple
 
 from . import __version__
-from .mriqc.inputs import gate_anat_inputs
+from .mriqc import crashes
+from .mriqc.crashes import crashfiles, unratable_anat_inputs
+from .mriqc.inputs import exclude_anat_inputs, gate_anat_inputs
 from .mriqc.mriqc_runner import MRIQCWrapper, is_dwi_iqm_json, is_iqm_json
 from .utils import (
     normalize_label,
@@ -356,33 +358,18 @@ def _read_processing_summary(summary_file: Path) -> Tuple[Optional[dict], str]:
     return None, reason
 
 
-def _gate_mriqc_inputs(
-    subject_id: str,
-    session_id: Optional[str],
-    bids_dir: Path,
-    max_voxel_size: float,
-    mriqc_kwargs: dict,
-    filter_file: Path,
-    subject_dir: Path,
-    logger: logging.Logger,
-) -> dict:
-    """MRIQC arguments for one subject that leave out anatomicals over the limit.
+def _mriqc_query(mriqc_kwargs: dict):
+    """What MRIQC would select, read out of the arguments it is being given.
 
-    Returns a copy of ``mriqc_kwargs`` with a ``bids_filter_file`` and
-    ``modalities`` added when an image is too coarse (see
-    src/mriqc/inputs.py). Only the modalities MRIQC is asked to run are
-    gated, and only among the images a user's filter file already selects; a
-    suffix the gate filters gets the user's filter narrowed to the images
-    within the limit. Records the skipped images in the subject's
-    processing_summary.json.
+    Returns ``(kwargs, requested, user_filters, task_id, run_id)``: the
+    arguments with ``--run-id`` taken out, the modalities MRIQC will run, the
+    filter file's content keyed by lower-case suffix with ``--run-id`` folded
+    in, ``--task-id``, and ``--run-id`` itself.
 
-    A passed-through ``--run-id`` is folded into the filter file instead of
+    A passed-through ``--run-id`` is folded into the filters instead of
     reaching MRIQC: MRIQC sets every requested modality's ``run`` filter from
-    it after reading the filter file, which would undo the gate.
-
-    Raises:
-        ValueError: If the images cannot be separated by a BIDS filter, or
-            MRIQC would be left with no image to rate.
+    it after reading the filter file, which would undo whatever the filter
+    file leaves out.
     """
     kwargs = dict(mriqc_kwargs)
     requested = kwargs.get("modalities")
@@ -415,6 +402,38 @@ def _gate_mriqc_inputs(
     if task_id is True:
         # A bare --task-id: MRIQC reads it as no task id.
         task_id = None
+    return kwargs, requested, user_filters, task_id, run_id
+
+
+def _gate_mriqc_inputs(
+    subject_id: str,
+    session_id: Optional[str],
+    bids_dir: Path,
+    max_voxel_size: float,
+    mriqc_kwargs: dict,
+    filter_file: Path,
+    subject_dir: Path,
+    logger: logging.Logger,
+) -> dict:
+    """MRIQC arguments for one subject that leave out anatomicals over the limit.
+
+    Returns a copy of ``mriqc_kwargs`` with a ``bids_filter_file`` and
+    ``modalities`` added when an image is too coarse (see
+    src/mriqc/inputs.py). Only the modalities MRIQC is asked to run are
+    gated, and only among the images a user's filter file already selects; a
+    suffix the gate filters gets the user's filter narrowed to the images
+    within the limit. Records the skipped images in the subject's
+    processing_summary.json.
+
+    A passed-through ``--run-id`` is folded into the filter file instead of
+    reaching MRIQC: MRIQC sets every requested modality's ``run`` filter from
+    it after reading the filter file, which would undo the gate.
+
+    Raises:
+        ValueError: If the images cannot be separated by a BIDS filter, or
+            MRIQC would be left with no image to rate.
+    """
+    kwargs, requested, user_filters, task_id, run_id = _mriqc_query(mriqc_kwargs)
 
     gate = gate_anat_inputs(
         bids_dir, subject_id, session_id, max_voxel_size,
@@ -459,6 +478,122 @@ def _gate_mriqc_inputs(
         kwargs["bids_filter_file"] = str(filter_file)
         logger.info(f"MRIQC BIDS filter ({filter_file.name}): {json.dumps(filters)}")
 
+    if gate.dropped:
+        kwargs["modalities"] = [m for m in requested if m not in gate.dropped]
+    return kwargs
+
+
+def _processing_summary(subject_dir: Path) -> dict:
+    """The subject's processing_summary.json, or {} if it is absent or unreadable."""
+    path = subject_dir / "processing_summary.json"
+    if not path.is_file():
+        return {}
+    try:
+        return json.loads(path.read_text())
+    except (json.JSONDecodeError, OSError) as e:
+        logging.getLogger("mriqc-nidm").warning(
+            f"Could not read {path}, starting a new one: {e}"
+        )
+        return {}
+
+
+def _update_processing_summary(subject_dir: Path, patch: dict) -> None:
+    """Merge ``patch`` into the subject's processing_summary.json.
+
+    The gate writes that file before MRIQC runs and the NIDM conversion adds
+    to it afterwards, so a containment retry has to merge rather than replace:
+    a run with both --max-voxel-size and a contained crash must report both.
+    """
+    summary = _processing_summary(subject_dir)
+    summary.update(patch)
+    subject_dir.mkdir(parents=True, exist_ok=True)
+    (subject_dir / "processing_summary.json").write_text(json.dumps(summary, indent=2))
+
+
+def _retry_without_unratable(
+    subject_id: str,
+    session_id: Optional[str],
+    bids_dir: Path,
+    mriqc_kwargs: dict,
+    new_crashfiles: set,
+    filter_file: Path,
+    subject_dir: Path,
+    logger: logging.Logger,
+) -> Optional[dict]:
+    """MRIQC arguments for a second attempt without the image MRIQC crashed on.
+
+    MRIQC 25 fails a whole session when one anatomical image leaves its
+    white-matter segmentation empty ("Input inhomogeneity-corrected data seem
+    empty"), so the session's other images, the functional runs included, go
+    unrated. ``new_crashfiles`` are the crashfiles this attempt added; the
+    image each one is about comes from its text (see src/mriqc/crashes.py).
+
+    Returns arguments to run MRIQC again with, or None when there is nothing
+    to retry: no crashfile of that kind, none that names an image in this
+    dataset, or nothing left for MRIQC to rate once the image is out. The
+    caller then lets the subject fail, as it did before.
+
+    Records the excluded images in the subject's processing_summary.json
+    whenever a retry is made.
+    """
+    unratable = unratable_anat_inputs(new_crashfiles, bids_dir)
+    if not unratable:
+        return None
+    for path in unratable:
+        logger.warning(
+            f"MRIQC could not rate {path.name} ({crashes.SEEM_EMPTY}); "
+            "rerunning the session without it"
+        )
+
+    kwargs, requested, user_filters, task_id, run_id = _mriqc_query(mriqc_kwargs)
+    try:
+        gate = exclude_anat_inputs(
+            bids_dir, subject_id, session_id, unratable,
+            modalities=requested, user_filters=user_filters, task=task_id,
+        )
+    except ValueError as e:
+        logger.error(
+            f"Cannot rerun MRIQC for sub-{subject_id} without "
+            + ", ".join(path.name for path in unratable)
+            + f": {e}"
+        )
+        return None
+    if gate.dropped and not gate.left:
+        logger.error(
+            f"Nothing left for MRIQC to rate for sub-{subject_id} without "
+            + ", ".join(path.name for path in unratable)
+            + "; not rerunning"
+        )
+        return None
+    if not gate.filters and not gate.dropped:
+        # The crashfiles named images MRIQC was not selecting anyway (a stale
+        # output directory, or an image another filter already excluded), so a
+        # rerun would repeat the same failure.
+        logger.error(
+            f"The images MRIQC crashed on for sub-{subject_id} are not the "
+            "ones it was asked to rate; not rerunning"
+        )
+        return None
+
+    already = _processing_summary(subject_dir)
+    _update_processing_summary(subject_dir, {
+        "inputs_mriqc_could_not_rate": sorted(
+            path.relative_to(Path(bids_dir).absolute()).as_posix()
+            for path in unratable
+        ),
+        # The voxel-size gate may already have dropped a suffix; this adds the
+        # ones left with no ratable image, it does not replace them.
+        "modalities_not_run": sorted(
+            set(already.get("modalities_not_run", [])) | set(gate.dropped)
+        ),
+    })
+
+    if gate.filters or run_id is not None:
+        filters = {**user_filters, **gate.filters}
+        filter_file.parent.mkdir(parents=True, exist_ok=True)
+        filter_file.write_text(json.dumps(filters, indent=2))
+        kwargs["bids_filter_file"] = str(filter_file)
+        logger.info(f"MRIQC BIDS filter ({filter_file.name}): {json.dumps(filters)}")
     if gate.dropped:
         kwargs["modalities"] = [m for m in requested if m not in gate.dropped]
     return kwargs
@@ -1179,6 +1314,10 @@ MRIQC Arguments:
                     logger.error(f"Cannot run MRIQC for sub-{subject_id}: {e}")
                     mriqc_failed.add(subject_id)
                     continue
+                # MRIQC does not clear its logs/ directory, so a crashfile an
+                # earlier run of the app left there would be read as this
+                # run's failure. Only the ones this attempt adds count.
+                before = crashfiles(mriqc_dir)
                 try:
                     mriqc_ok = mriqc_wrapper.process_participant(
                         subject_id=subject_id,
@@ -1195,6 +1334,40 @@ MRIQC Arguments:
                 except Exception as e:
                     logger.error(f"MRIQC failed for sub-{subject_id}: {e}")
                     mriqc_ok = False
+                if not mriqc_ok:
+                    # One anatomical MRIQC cannot rate fails the whole
+                    # session, functional runs included. Leave that image out
+                    # and rate the rest, once: a second failure is reported.
+                    retry_kwargs = _retry_without_unratable(
+                        subject_id=subject_id,
+                        session_id=session_id,
+                        bids_dir=args.bids_dir,
+                        mriqc_kwargs=run_kwargs,
+                        new_crashfiles=crashfiles(mriqc_dir) - before,
+                        filter_file=(
+                            mriqc_wrapper.work_dir / f"{filter_name}_retry.json"
+                        ),
+                        subject_dir=subject_dir,
+                        logger=logger,
+                    )
+                    if retry_kwargs is not None:
+                        # One attempt, one entry in the wrapper's results.
+                        mriqc_wrapper.forget_failure(subject_id, session_id)
+                        try:
+                            mriqc_ok = mriqc_wrapper.process_participant(
+                                subject_id=subject_id,
+                                subject_output_dir=mriqc_dir,
+                                session_id=session_id,
+                                skip_existing=False,
+                                verbose_count=1 if args.verbose else 0,
+                                **retry_kwargs,
+                            )
+                        except Exception as e:
+                            logger.error(
+                                f"MRIQC failed again for sub-{subject_id} after "
+                                f"leaving out the image it could not rate: {e}"
+                            )
+                            mriqc_ok = False
                 # False means MRIQC exited non-zero or wrote no IQM JSON. Any
                 # JSONs it did write are a partial set (T1w written, bold
                 # crashed), so the subject fails instead of getting a NIDM
