@@ -371,7 +371,7 @@ before the column existed, are not counted. An IQM JSON the app cannot read
 also fails the job, but the records of the others are still written. When the
 app runs MRIQC itself, the job also fails when MRIQC exits
 non-zero or no IQM JSON is found for a subject, unless the rerun without an
-[image it cannot rate](#anatomical-images-mriqc-cannot-rate) succeeds. A failed
+[image it cannot rate](#anatomical-images-mriqc-cannot-rate) succeeds. Such a
 subject is not converted to NIDM, even if MRIQC wrote some IQM JSONs before
 failing.
 
