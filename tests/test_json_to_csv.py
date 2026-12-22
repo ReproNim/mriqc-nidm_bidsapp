@@ -167,7 +167,7 @@ def test_extract_bids_info_minimal_filename(logger):
     subj, ses, task, run = extract_bids_info(json_path, data, logger)
 
     assert subj == "42"
-    assert ses == "01"  # Default
+    assert ses == ""  # No session in the name: none is made up
     assert task == "None"  # Anatomical data (T1w) has task="None"
     assert run == ""
 

@@ -125,14 +125,15 @@ def extract_bids_info(
         logger: Logger instance
 
     Returns:
-        Tuple of (subject_id, session, task, run)
+        Tuple of (subject_id, session, task, run). The session is "" when
+        neither the path nor the filename carries ses-<label>.
 
     Examples:
         >>> extract_bids_info(Path('sub-01_ses-01_T1w.json'), {}, logger)
         ('01', '01', 'None', '')
 
         >>> extract_bids_info(Path('sub-02_task-rest_run-1_bold.json'), {}, logger)
-        ('02', '01', 'rest', '1')
+        ('02', '', 'rest', '1')
     """
     # Extract from BIDS metadata if available
     if "bids_meta" in json_data:
@@ -193,10 +194,12 @@ def extract_bids_info(
     else:
         run = ""
 
-    # Use session 01 as default if not found
+    # A dataset without sessions has no session label. Leave it empty: the
+    # NIDM then carries no bids:session_number for the record, as the input
+    # NIDM (bidsmri2nidm) carries none for that dataset.
     if ses is None:
-        ses = "01"
-        logger.debug("No session found in path or filename, defaulting to '01'")
+        ses = ""
+        logger.debug("No session found in path or filename; leaving it empty")
 
     logger.info(
         f"Extracted BIDS info: subject={subj}, session={ses}, "

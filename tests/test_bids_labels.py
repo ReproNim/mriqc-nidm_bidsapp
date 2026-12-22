@@ -121,6 +121,33 @@ def test_numeric_session_task_and_acq_labels_keep_their_text(tmp_path, logger):
     }
 
 
+@needs_csv2nidm
+def test_dataset_without_sessions_gets_no_session_number(tmp_path, logger):
+    """sub-01_T1w.json carries no ses entity, so the record gets no
+    bids:session_number (it used to get "01"); a session label elsewhere in
+    the same job is still written."""
+    stems = ["sub-01_run-1_T1w", "sub-01_task-rest_run-1_bold"]
+    csvs = []
+    for stem in stems:
+        json_file = tmp_path / f"{stem}.json"
+        iqms = {"cjv": 0.5} if stem.endswith("_T1w") else {"fd_mean": 0.1}
+        json_file.write_text(json.dumps(
+            {**iqms, "provenance": {"software": "mriqc", "version": "25.0.0"}}
+        ))
+        csv_path, software_csv = convert_mriqc_json_to_csv(
+            json_file, tmp_path / f"{stem}.csv", logger
+        )
+        csvs.append(csv_path)
+    ttl = tmp_path / "nidm.ttl"
+    _write_iqm_nidm(csvs, software_csv, get_mriqc_dictionary(), tmp_path,
+                    None, ttl, logger)
+
+    assert _record_values(ttl, BIDS.session_number) == {
+        f"{stem}.json": [] for stem in stems
+    }
+    assert "session_number" not in ttl.read_text()
+
+
 # The run fragment of PyNIDM's run lookups (nidm/linkml/experiment/query.py,
 # GetAcquisitionEntityFromSubjectSessionRun): the run as a bare number,
 # ``nidm:AcquisitionObject {run}``. Only the fragment: those functions return
