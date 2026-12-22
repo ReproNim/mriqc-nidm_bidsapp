@@ -204,9 +204,10 @@ a path that is not a file in this dataset, one left behind by an earlier run
 (only the crashfiles the attempt itself added are read), a `.pklz` crashfile,
 which is a pickle and is reported rather than read, and a session with
 nothing left to rate once the image is out all leave the subject failed, as
-it was before. The rerun is made at most once, so a session with two images
-MRIQC cannot rate still fails; its crashfiles name both when MRIQC reaches
-both.
+it was before. The rerun is made at most once. It leaves out every image the
+first attempt's crashfiles name, so two images MRIQC cannot rate are both left
+out if MRIQC crashed on both in that attempt. If it stopped before reaching
+the second, the rerun crashes on that one and the subject fails.
 
 **In advance.** When a dataset's failing images are its thick-slice ones,
 `--max-voxel-size` leaves them out before MRIQC starts, which saves the
