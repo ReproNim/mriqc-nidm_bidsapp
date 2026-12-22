@@ -164,9 +164,9 @@ directory of its own (`<bids_dir>/../NIDM` or `--nidm-input-dir`) and write the
 output elsewhere; to re-run in place, first put the original input NIDM back
 as `nidm.ttl`. A job that fails in
 csv2nidm, in linking the IQM records to the input NIDM, or in the record check
-writes no `nidm.ttl` (with `--skip-mriqc` or `--mriqc-output-dir`, one from an
-earlier run in the same directory is left as it was; otherwise it was removed
-before MRIQC started, see [below](#re-running-into-an-existing-output-directory)). When only some IQM JSONs cannot be read, the records of
+writes no `nidm.ttl`; whether one from an earlier run in the same directory is
+still there depends on whether MRIQC was started, see
+[below](#re-running-into-an-existing-output-directory). When only some IQM JSONs cannot be read, the records of
 the others are written and the job still fails; see below for when a job fails.
 
 Each image MRIQC rates gets its own record of IQMs in `nidm.ttl`. Besides subject, session, task and run, a record carries the
@@ -361,9 +361,11 @@ earlier results, write to another output directory.**
   left: that is the case when the NIDM input directory is the output directory.
 - With `--skip-nidm-conversion` the earlier `nidm.ttl` is removed too, and none
   is written: it would describe IQMs that are no longer there.
-- Nothing is removed with `--skip-mriqc`, `--mriqc-output-dir`, or MRIQC's
-  `--reports-only` or `--dry-run`, or for a subject that fails before MRIQC
-  starts (for example because its input NIDM is not available).
+- None of these are removed with `--skip-mriqc`, `--mriqc-output-dir`, or
+  MRIQC's `--reports-only` or `--dry-run`, or for a subject that fails before
+  MRIQC starts (for example because its input NIDM is not available). When the
+  app goes on to the NIDM conversion, it then converts the IQM JSONs that are
+  there, from whichever run.
 - If something cannot be removed, or is behind a symbolic link that leads out
   of the subject's output directory, that subject fails and MRIQC is not run
   for it.
