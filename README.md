@@ -349,19 +349,24 @@ This catches MRIQC failures, not every missing IQM:
 
 #### Re-running into an existing output directory
 
-Before it starts MRIQC, the app removes what an earlier run left for the same
-subject, or for the same session under `--session-label`, and logs each path
-it removes: MRIQC's results directory (`mriqc/sub-{id}/[ses-{label}/]`), its
-HTML reports, and `nidm.ttl`. The new `nidm.ttl` therefore holds only IQMs of
-this run, and a run that fails leaves no earlier `nidm.ttl` behind it. **To
-keep earlier results, write to another output directory.**
+Just before it starts MRIQC, the app removes what an earlier run left for the
+same subject, or for the same session under `--session-label`, and logs each
+path: `nidm.ttl`, MRIQC's results directory (`mriqc/sub-{id}/[ses-{label}/]`)
+and its HTML reports. The new `nidm.ttl` therefore holds only IQMs of this run,
+and an MRIQC run that fails leaves no earlier `nidm.ttl` beside it. **To keep
+earlier results, write to another output directory.**
 
 - MRIQC's `logs/` and the outputs of other subjects and sessions are left.
 - An `nidm.ttl` that is among the files the app looks for as input NIDM is
   left: that is the case when the NIDM input directory is the output directory.
-- With `--skip-mriqc` or `--mriqc-output-dir` nothing is removed.
-- If something cannot be removed, that subject fails and MRIQC is not run for
-  it.
+- With `--skip-nidm-conversion` the earlier `nidm.ttl` is removed too, and none
+  is written: it would describe IQMs that are no longer there.
+- Nothing is removed with `--skip-mriqc`, `--mriqc-output-dir`, or MRIQC's
+  `--reports-only` or `--dry-run`, or for a subject that fails before MRIQC
+  starts (for example because its input NIDM is not available).
+- If something cannot be removed, or is behind a symbolic link that leads out
+  of the subject's output directory, that subject fails and MRIQC is not run
+  for it.
 
 #### Diffusion (dwi) images
 

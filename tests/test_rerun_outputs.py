@@ -227,3 +227,85 @@ def test_a_label_with_a_path_in_it_removes_nothing(monkeypatch, bids, tmp_path, 
     ec, _ = _run_app(monkeypatch, bids, out, *extra)
     assert ec == 1
     assert all(p.exists() for p in kept)
+
+
+@pytest.mark.parametrize("flag", [
+    "--reports-only", "--reports_only", "--reports", "--dry-run", "--dry_run", "--dry"])
+def test_nothing_is_cleared_when_mriqc_computes_nothing(monkeypatch, bids, tmp_path, flag):
+    """MRIQC runs no workflow for these, and --reports-only builds its reports
+    from the IQM JSONs that are there."""
+    out = tmp_path / "out"
+    kept = [_put(out / "sub-01/nidm.ttl"),
+            _put(out / "sub-01/mriqc/sub-01/anat/sub-01_T1w.json", "{}"),
+            _put(out / "sub-01/mriqc/sub-01_T1w.html")]
+    ec, calls = _run_app(monkeypatch, bids, out, *ONE, flag, wrote=())
+    assert ec == 0
+    assert calls == [("01", ["sub-01_T1w.json"])]
+    assert all(p.exists() for p in kept)
+
+
+def test_nothing_is_cleared_when_mriqc_cannot_be_started(monkeypatch, bids, tmp_path):
+    out = tmp_path / "out"
+    kept = [_put(out / "sub-01/nidm.ttl"),
+            _put(out / "sub-01/mriqc/sub-01/anat/sub-01_T1w.json", "{}")]
+    broken = _put(tmp_path / "filter.json", "{not json")
+    ec, calls = _run_app(monkeypatch, bids, out, *ONE, "--max-voxel-size", "2",
+                         "--bids-filter-file", str(broken))
+    assert (ec, calls) == (1, [])
+    assert all(p.exists() for p in kept)
+
+
+def test_a_removal_that_fails_midway_is_logged_and_leaves_no_nidm(
+    monkeypatch, bids, tmp_path, caplog
+):
+    """What is left of the earlier results no longer matches the nidm.ttl."""
+    out = tmp_path / "out"
+    nidm = _put(out / "sub-01/nidm.ttl")
+    results = _put(out / "sub-01/mriqc/sub-01/anat/sub-01_T1w.json", "{}").parents[1]
+    with patch("src.run.shutil.rmtree", side_effect=PermissionError("read-only")), \
+            caplog.at_level(logging.WARNING):
+        ec, _ = _run_app(monkeypatch, bids, out, *ONE)
+    assert ec == 1
+    assert not nidm.exists()
+    assert f"Removing {results}" in caplog.text
+
+
+@pytest.mark.parametrize("linked", ["mriqc", "mriqc/sub-01"])
+def test_results_behind_a_link_out_of_the_subject_directory_are_not_removed(
+    monkeypatch, bids, tmp_path, caplog, linked
+):
+    out, shared = tmp_path / "out", tmp_path / "shared"
+    inner = "sub-01/ses-1" if linked == "mriqc" else "ses-1"
+    kept = _put(shared / inner / "func/sub-01_ses-1_bold.json", "{}")
+    link = out / "sub-01/ses-1" / linked
+    link.parent.mkdir(parents=True)
+    link.symlink_to(shared)
+    nidm = _put(out / "sub-01/ses-1/nidm.ttl")
+    ec, calls = _run_app(monkeypatch, bids, out, *ONE, "--session-label", "1")
+    assert (ec, calls) == (1, [])
+    assert kept.exists() and nidm.exists()
+    assert str(shared) in caplog.text
+
+
+def test_an_output_directory_reached_through_a_link_is_cleared(monkeypatch, bids, tmp_path):
+    (tmp_path / "real").mkdir()
+    out = tmp_path / "out"
+    out.symlink_to(tmp_path / "real")
+    nidm = _put(out / "sub-01/nidm.ttl")
+    ec, _ = _run_app(monkeypatch, bids, out, *ONE)
+    assert ec == 0
+    assert not nidm.exists()
+
+
+@pytest.mark.parametrize("extra", [
+    ("--participant-label", "sub-sub-01"),
+    ("--participant-label", "01", "--session-label", "ses-ses-1"),
+])
+def test_a_doubled_label_prefix_removes_nothing(monkeypatch, bids, tmp_path, extra):
+    """The output path drops both prefixes and the input lookup only one, so
+    the two would not agree on whose nidm.ttl it is."""
+    out = tmp_path / "out"
+    kept = [_put(out / "sub-01/nidm.ttl"), _put(out / "sub-01/ses-1/nidm.ttl")]
+    ec, _ = _run_app(monkeypatch, bids, out, *extra, "--nidm-input-dir", str(out))
+    assert ec == 1
+    assert all(p.exists() for p in kept)
