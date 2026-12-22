@@ -202,12 +202,12 @@ images, and `processing_summary.json` records the exclusion under
 Nothing is left out on a guess. A crashfile of some other failure, one naming
 a path that is not a file in this dataset, one left behind by an earlier run
 (only the crashfiles the attempt itself added are read), a `.pklz` crashfile,
-which is a pickle and is reported rather than read, and a session with
-nothing left to rate once the image is out all leave the subject failed, as
-it was before. The rerun is made at most once. It leaves out every image the
-first attempt's crashfiles name, so two images MRIQC cannot rate are both left
-out if MRIQC crashed on both in that attempt. If it stopped before reaching
-the second, the rerun crashes on that one and the subject fails.
+which is a pickle and is reported rather than read, images that no BIDS
+entity can tell from the ones to keep, and a session with nothing left to rate
+once the image is out all leave the subject failed, as it was before. The
+rerun is made at most once. When the first attempt crashed this way on two
+images, both are left out of it. If MRIQC stopped before reaching the second,
+the rerun crashes on that one and the subject fails.
 
 **In advance.** When a dataset's failing images are its thick-slice ones,
 `--max-voxel-size` leaves them out before MRIQC starts, which saves the
@@ -370,8 +370,10 @@ in the job's workspace); records without a `bids_name`, from files written
 before the column existed, are not counted. An IQM JSON the app cannot read
 also fails the job, but the records of the others are still written. When the
 app runs MRIQC itself, the job also fails when MRIQC exits
-non-zero or no IQM JSON is found for a subject. That subject is not converted
-to NIDM, even if MRIQC wrote some IQM JSONs before failing.
+non-zero or no IQM JSON is found for a subject, unless the rerun without an
+[image it cannot rate](#anatomical-images-mriqc-cannot-rate) succeeds. A failed
+subject is not converted to NIDM, even if MRIQC wrote some IQM JSONs before
+failing.
 
 This catches MRIQC failures, not every missing IQM:
 - MRIQC itself skips runs it cannot process (BOLD runs under 5 volumes, DWI
