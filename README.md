@@ -415,8 +415,7 @@ fails in a batch job without writing `nidm.ttl`. So:
   app passes MRIQC a single `-m`: `-m`, `--modalities` and every long prefix
   of it from `--mo` on, with or without `=`, are one option, and when it is
   given more than once the last one counts. The attached short forms
-  `-mdwi` and `-m=dwi` are not recognised: the app drops them, so MRIQC
-  rates every modality and the dwi IQMs are left out as below.
+  `-mdwi` and `-m=dwi` are read as `-m dwi`, as MRIQC reads them.
   Drop `dwi` (`-m T1w T2w bold`), or add `--skip-nidm-conversion` to rate dwi
   without NIDM conversion. With `--skip-mriqc` or `--mriqc-output-dir` MRIQC
   does not run, `-m` has no effect, and it is not checked.
