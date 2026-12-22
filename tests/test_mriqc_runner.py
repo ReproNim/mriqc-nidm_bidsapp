@@ -271,6 +271,16 @@ class TestMRIQCWrapperCommands:
         assert cmd[cmd.index("--fd-radius") + 1] == "45"
 
     @pytest.mark.parametrize("typed, expected", [
+        (["-mT1w"], ["-m", "T1w"]),
+        (["-m=T1w"], ["-m", "T1w"]),
+        (["-mT1w", "bold"], ["-m", "T1w", "bold"]),
+        (["-fmdwi"], ["-m", "dwi"]),
+        (["-fm", "T1w"], ["-m", "T1w"]),
+        # An inline value that starts with - stays one token with its option.
+        (["--notrack=-mdwi"], ["--notrack=-mdwi"]),
+        (["--verbose-reports=-mdwi"], ["--verbose-reports=-mdwi"]),
+        (["--run-id=-mdwi"], ["--run-id=-mdwi"]),
+        (["--modalities=-mdwi"], ["--modalities=-mdwi"]),
         (["--fd_thres", "0.3"], ["--fd_thres", "0.3"]),
         (["--fd_thres=0.3"], ["--fd_thres", "0.3"]),
         # MRIQC defines these with the other of dash and underscore.

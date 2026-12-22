@@ -62,6 +62,31 @@ class TestParseMriqcArgs:
     def test_parse_short_modalities_flag(self):
         assert parse_mriqc_args(["-m", "T1w", "bold"]) == {"modalities": ["T1w", "bold"]}
 
+    @pytest.mark.parametrize("typed, expected", [
+        (["-mT1w"], "T1w"),
+        (["-m=T1w"], "T1w"),
+        (["-mT1w", "bold"], ["T1w", "bold"]),
+        (["-m=T1w", "bold", "--nprocs", "2"], ["T1w", "bold"]),
+        # The last of -m and its attached forms wins, as in MRIQC.
+        (["-m", "dwi", "-mT1w"], "T1w"),
+        (["-mT1w", "-m", "dwi"], "dwi"),
+        # After MRIQC's value-less short flags (-f, -v): -fmdwi is -f -m dwi.
+        (["-fmdwi"], "dwi"),
+        (["-vfm=T1w"], "T1w"),
+        (["-fm", "T1w", "bold"], ["T1w", "bold"]),
+        (["-fmT1w", "bold"], ["T1w", "bold"]),
+        # An empty value is kept, not dropped, so it can be refused.
+        (["-m="], ""),
+    ])
+    def test_parse_attached_short_modalities(self, typed, expected):
+        assert parse_mriqc_args(typed)["modalities"] == expected
+
+    @pytest.mark.parametrize("typed", [
+        ["-f"], ["-fv"], ["-fx"], ["-fw", "/w"], ["-x"],
+    ])
+    def test_other_single_dash_tokens_are_still_skipped(self, typed):
+        assert parse_mriqc_args(typed) == {}
+
     def test_parse_equals_form(self):
         args = ["--bids-filter-file=/x/my_filter.json", "--mem=16G"]
         assert parse_mriqc_args(args) == {

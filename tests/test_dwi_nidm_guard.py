@@ -133,6 +133,8 @@ class TestExplicitDwiRequest:
         ["--mod", "T1w", "-m", "dwi"],
         ["-m", "T1w", "-m", "dwi"],
         ["--modalities", "bold", "--nprocs", "2", "--mo=dwi"],
+        # -m after MRIQC's value-less short flag -f: argparse reads -f -m dwi.
+        ["-fmdwi"], ["-fm", "dwi"], ["-fm=dwi"],
     ])
     def test_is_a_usage_error_with_nidm_conversion(
         self, tmp_path, monkeypatch, capsys, modalities
@@ -299,7 +301,14 @@ class TestModalitiesSpelling:
         assert not _is_modalities_flag(arg)
 
     @pytest.mark.parametrize("extra", [
+        ["-mdwi"], ["-m=dwi"], ["-mT1w", "dwi"],
+    ])
+    def test_attached_short_form_is_an_explicit_request(self, extra):
+        assert _explicit_dwi_request(extra)
+
+    @pytest.mark.parametrize("extra", [
         # The last -m/--modalities wins in MRIQC, and it asks for no dwi.
+        ["-mdwi", "-mT1w"],
         ["-m", "dwi", "--mod", "T1w"],
         ["--mod=dwi", "-m", "T1w", "bold"],
         ["-m", "dwi", "-m", "T1w"],
@@ -309,6 +318,49 @@ class TestModalitiesSpelling:
     ])
     def test_not_an_explicit_request(self, extra):
         assert not _explicit_dwi_request(extra)
+
+    @pytest.mark.parametrize("empty", [
+        ["-m="], ["--modalities="], ["--mod="],
+        # Refused wherever it is, not only when it is the last one.
+        ["-m=", "-m", "T1w"], ["-m", "T1w", "-m="],
+        ["--mod=", "--modalities", "T1w"], ["-fm=", "-mT1w"],
+        # An empty shell variable gives an empty separate token.
+        ["-m", ""], ["--modalities", ""], ["-m", "", "-m", "T1w"],
+        ["-m", "T1w", "-m", ""], ["-m", "T1w", ""], ["-mT1w", ""],
+    ])
+    def test_empty_modalities_value_is_a_usage_error(
+        self, tmp_path, monkeypatch, capsys, empty
+    ):
+        bids_dir, out_dir = _bids(tmp_path / "bids"), tmp_path / "out"
+        monkeypatch.setattr(sys, "argv", _argv(bids_dir, out_dir, *empty))
+        with patch("src.run.MRIQCWrapper") as wrapper:
+            with pytest.raises(SystemExit) as exc:
+                main()
+        assert exc.value.code == 2
+        wrapper.assert_not_called()
+        assert "empty value" in capsys.readouterr().err
+
+    @pytest.mark.parametrize("skip", [
+        ["--skip-mriqc"], ["--mriqc-output-dir", "MRIQC"],
+    ])
+    @pytest.mark.parametrize("empty", ["-m=", "--modalities="])
+    def test_empty_modalities_value_is_ignored_when_mriqc_is_not_run(
+        self, tmp_path, monkeypatch, skip, empty
+    ):
+        # -m only reaches MRIQC, so with no MRIQC run it is not checked.
+        bids_dir, out_dir = _bids(tmp_path / "bids"), tmp_path / "out"
+        mriqc_out = tmp_path / "mriqc"
+        _iqm_json(mriqc_out / "sub-01" / "anat" / "sub-01_T1w.json")
+        skip = [str(mriqc_out) if a == "MRIQC" else a for a in skip]
+        if skip == ["--skip-mriqc"]:
+            _iqm_json(out_dir / "sub-01" / "mriqc" / "sub-01" / "anat" / "sub-01_T1w.json")
+        monkeypatch.setattr(sys, "argv", _argv(bids_dir, out_dir, *skip, empty))
+        with patch("src.run.MRIQCWrapper") as wrapper, \
+                patch("src.run.check_csv2nidm_available", return_value=True), \
+                patch("src.run._write_iqm_nidm"), \
+                patch("src.run.check_iqm_records", return_value=[]):
+            assert main() == 0
+        wrapper.assert_not_called()
 
     def test_skip_mriqc_with_dwi_is_not_a_usage_error(
         self, tmp_path, monkeypatch, caplog
