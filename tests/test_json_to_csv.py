@@ -12,12 +12,15 @@ from pathlib import Path
 
 import pandas as pd
 import pytest
+import rdflib
 
 from src.nidm_converter.json_to_csv import (
+    IMAGE_ENTITIES,
     combine_iqm_csvs,
     convert_mriqc_json_to_csv,
     create_software_metadata_csv,
     extract_bids_info,
+    extract_bids_name,
     extract_image_entities,
     extract_session_label,
     remove_keys,
@@ -405,6 +408,61 @@ def test_acq_variants_of_one_run_stay_distinct_records(sample_mriqc_json, logger
         assert list(df["cjv"]) == ["0.111", "0.999"]
 
 
+# Images of one run that differ only in an entity outside IMAGE_ENTITIES:
+# multi-echo BOLD, MP2RAGE inversions and parts, phase-encoding directions.
+ENTITY_VARIANTS = {
+    "echo": ["sub-01_ses-1_task-rest_echo-1_bold",
+             "sub-01_ses-1_task-rest_echo-2_bold"],
+    "inv": ["sub-01_ses-1_inv-1_part-mag_MP2RAGE",
+            "sub-01_ses-1_inv-2_part-mag_MP2RAGE"],
+    "part": ["sub-01_ses-1_inv-1_part-mag_MP2RAGE",
+             "sub-01_ses-1_inv-1_part-phase_MP2RAGE"],
+    "dir": ["sub-01_ses-1_task-rest_dir-AP_bold",
+            "sub-01_ses-1_task-rest_dir-PA_bold"],
+}
+
+
+def _iqm_rows(tmpdir, sample, stems, logger):
+    """Convert one IQM JSON per stem and stack the rows as text."""
+    rows = []
+    for stem in stems:
+        json_file = Path(tmpdir) / f"{stem}.json"
+        json_file.write_text(json.dumps(sample))
+        csv_path, _ = convert_mriqc_json_to_csv(
+            json_file, json_file.with_suffix(".csv"), logger
+        )
+        rows.append(pd.read_csv(csv_path, dtype=str, keep_default_na=False))
+    return pd.concat(rows, ignore_index=True)
+
+
+@pytest.mark.parametrize("entity", sorted(ENTITY_VARIANTS))
+def test_entity_variants_of_one_run_get_their_own_bids_name(
+    sample_mriqc_json, logger, entity
+):
+    """Images differing only in echo, inv, part or dir stay distinct records"""
+    stems = ENTITY_VARIANTS[entity]
+    with tempfile.TemporaryDirectory() as tmpdir:
+        df = _iqm_rows(tmpdir, sample_mriqc_json, stems, logger)
+
+    assert list(df["bids_name"]) == stems
+    key = ["subject_id", "ses", "task", "run", *IMAGE_ENTITIES, "bids_name"]
+    assert not df.duplicated(subset=key).any()
+
+
+def test_extract_bids_name_is_the_filename_without_json():
+    """Every entity and the suffix are kept; the directory is dropped"""
+    path = Path("out/sub-01/ses-1/func/sub-01_ses-1_task-rest_echo-2_bold.json")
+    assert extract_bids_name(path) == "sub-01_ses-1_task-rest_echo-2_bold"
+
+
+def test_bids_name_has_a_string_dictionary_row():
+    """bids_name is annotated, as a string, like the other identifying columns"""
+    dictionary = pd.read_csv(get_mriqc_dictionary(), dtype=str)
+    row = dictionary[dictionary["source_variable"] == "bids_name"]
+    assert len(row) == 1
+    assert row["valueType"].iloc[0] == "http://www.w3.org/2001/XMLSchema#string"
+
+
 def test_every_annotated_column_is_in_data_dictionary(sample_mriqc_json, logger):
     """csv2nidm prompts on stdin for any column missing from the dictionary.
 
@@ -447,6 +505,41 @@ def test_acq_label_reaches_nidm(sample_mriqc_json, logger):
         text = ttl.read_text()
     assert 'nidm:sourceVariable "acq"' in text
     assert '"hires"' in text
+
+
+@pytest.mark.skipif(
+    shutil.which("csv2nidm") is None, reason="csv2nidm (PyNIDM) not installed"
+)
+def test_bids_name_reaches_nidm_as_a_string(sample_mriqc_json, logger):
+    """Each record carries its image's BIDS name as an xsd:string literal"""
+    stem = "sub-01_ses-1_task-rest_echo-2_bold"
+    with tempfile.TemporaryDirectory() as tmpdir:
+        json_file = Path(tmpdir) / f"{stem}.json"
+        json_file.write_text(json.dumps(sample_mriqc_json))
+        csv_path, software_csv = convert_mriqc_json_to_csv(
+            json_file, Path(tmpdir) / "out.csv", logger
+        )
+        ttl = Path(tmpdir) / "nidm.ttl"
+        assert convert_csv_to_nidm(
+            csv_file=csv_path,
+            dictionary_csv=get_mriqc_dictionary(),
+            software_metadata_csv=software_csv,
+            output_ttl=ttl,
+            logger=logger,
+        )
+        g = rdflib.Graph()
+        g.parse(ttl, format="turtle")
+
+    nidm = rdflib.Namespace("http://purl.org/nidash/nidm#")
+    predicates = [
+        de for de, var in g.subject_objects(nidm.sourceVariable)
+        if str(var) == "bids_name"
+    ]
+    assert len(predicates) == 1
+    assert g.value(predicates[0], nidm.valueType) == rdflib.XSD.string
+    values = list(g.objects(None, predicates[0]))
+    assert [str(v) for v in values] == [stem]
+    assert values[0].datatype in (None, rdflib.XSD.string)
 
 
 def test_combine_iqm_csvs_stacks_rows_as_text(tmp_path, logger):

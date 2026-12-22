@@ -93,3 +93,4 @@ trans_z,trans_z,Estimated translation motion parameter along the Z axis in mm.,h
 acq,acq,"BIDS acquisition label (acq entity) of the rated image, e.g. hires. Tells apart images of the same subject, session and run. Empty when the image has none.",http://www.w3.org/2001/XMLSchema#string,,,,,
 ce,ce,"BIDS contrast-enhancing agent label (ce entity) of the rated image. Empty when the image has none.",http://www.w3.org/2001/XMLSchema#string,,,,,
 rec,rec,"BIDS reconstruction label (rec entity) of the rated image. Empty when the image has none.",http://www.w3.org/2001/XMLSchema#string,,,,,
+bids_name,bids_name,"Full BIDS name of the rated image: its filename without directory or extension, with every entity and the suffix, e.g. sub-01_ses-1_task-rest_echo-2_bold. Identifies the image's IQM record, including among images of one run that differ only in an entity such as echo, inv, part or dir.",http://www.w3.org/2001/XMLSchema#string,,,,,
