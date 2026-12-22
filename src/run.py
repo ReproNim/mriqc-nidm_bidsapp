@@ -15,6 +15,7 @@ Follows BIDS Apps specification and patterns from freesurfer_bidsapp.
 import argparse
 import contextlib
 import errno
+import glob
 import json
 import logging
 import math
@@ -49,6 +50,7 @@ from .check_pynidm import pynidm_installation
 from .nidm_converter.csv_to_nidm import check_csv2nidm_available
 from .nidm_converter.nidm_converter import (
     TEMPORARY_PREFIX,
+    dataset_nidm_path,
     session_nidm_candidates,
 )
 from .nidm_converter.json_to_csv import combine_iqm_csvs, extract_session_label
@@ -484,6 +486,110 @@ def _iqm_jsons_of_session(
             f"from ses-{session_id}: " + ", ".join(f.name for f in other_sessions)
         )
     return in_session
+
+
+def _computes_no_iqms(mriqc_kwargs: dict) -> bool:
+    """Whether MRIQC is asked for --reports-only or --dry-run.
+
+    MRIQC then runs no workflow, and --reports-only reads the IQM JSONs of an
+    earlier run. Its argparse accepts any prefix of an option, so any prefix
+    counts; an ambiguous one is a usage error in MRIQC, which computes nothing
+    either.
+    """
+    return any(
+        key and option.startswith(key)
+        for key in mriqc_kwargs
+        for option in ("reports_only", "dry_run")
+    )
+
+
+def _may_be_input_nidm(
+    nidm_ttl: Path, nidm_root: Path, subject_id: str, session_id: Optional[str]
+) -> bool:
+    """Whether nidm_ttl is one of the files the input NIDM lookup tries.
+
+    The NIDM input directory can be the output directory, or link into it; the
+    subject's nidm.ttl is then the user's input. Every file the lookup could
+    use counts, not only the one it picks, and the paths are compared resolved,
+    so this also holds with --skip-nidm-conversion (no lookup is made) and for
+    a git-annex link whose content is not here.
+    """
+    subject_root = nidm_root / f"sub-{subject_id}"
+    candidates = [
+        *session_nidm_candidates(nidm_root, subject_id, session_id),
+        subject_root / NIDM_FILENAME,
+        *subject_root.glob("*.ttl"),
+        *subject_root.glob("*.jsonld"),
+        *subject_root.glob("*.json-ld"),
+        dataset_nidm_path(nidm_root),
+    ]
+    return nidm_ttl.resolve() in {path.resolve() for path in candidates}
+
+
+def _clear_earlier_outputs(
+    subject_id: str,
+    session_id: Optional[str],
+    subject_dir: Path,
+    mriqc_dir: Path,
+    nidm_root: Path,
+    logger: logging.Logger,
+) -> None:
+    """Remove what an earlier run left for this subject (and session).
+
+    The NIDM conversion reads every IQM JSON it finds, so those of a run with
+    other modalities would be converted as this run's, and would pass for this
+    run's when MRIQC writes none. An earlier nidm.ttl would stay beside a run
+    that fails. Called just before MRIQC starts, never when it is skipped or
+    computes nothing.
+
+    Removed are MRIQC's results directory for the subject or session, its
+    HTML reports, and nidm.ttl. MRIQC's logs/, other subjects and sessions,
+    and an nidm.ttl that may be this run's input NIDM are left. nidm.ttl goes
+    first: if a later removal fails, it does not stay beside partial results.
+
+    Raises:
+        ValueError: If a label holds a path separator or a second prefix (the
+            paths built from it would not be the subject's own), or an earlier
+            result is behind a symbolic link that leads out of subject_dir.
+            Nothing is removed in either case.
+        OSError: If something cannot be removed.
+    """
+    for label, prefix in ((subject_id, "sub-"), (session_id, "ses-")):
+        if label and ("/" in label or label.startswith(prefix)):
+            raise ValueError(f"not a BIDS label: {label!r}")
+
+    results = mriqc_dir / f"sub-{subject_id}"
+    prefix = f"sub-{subject_id}"
+    if session_id:
+        results = results / f"ses-{session_id}"
+        prefix += f"_ses-{session_id}"
+    earlier = [results, *sorted(mriqc_dir.glob(f"{glob.escape(prefix)}_*.html"))]
+
+    nidm_ttl = subject_dir / NIDM_FILENAME
+    if _may_be_input_nidm(nidm_ttl, nidm_root, subject_id, session_id):
+        if os.path.lexists(nidm_ttl):
+            logger.info(
+                f"Leaving {nidm_ttl} in place: the input NIDM lookup can use it"
+            )
+    else:
+        earlier.insert(0, nidm_ttl)
+
+    earlier = [path for path in earlier if os.path.lexists(path)]
+    for path in earlier:
+        # A link as the last component is removed itself; one above it would
+        # lead the removal into a tree that is not this job's alone.
+        parent = path.parent.resolve()
+        if not parent.is_relative_to(subject_dir.resolve()):
+            raise ValueError(
+                f"{path} is left by an earlier run and is in {parent}, outside "
+                f"{subject_dir}; remove it yourself or use another output directory"
+            )
+    for path in earlier:
+        logger.warning(f"Removing {path}, left by an earlier run")
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path)
+        else:
+            path.unlink()
 
 
 def _why_no_input_nidm(
@@ -1172,6 +1278,18 @@ MRIQC Arguments:
                             # Scratch, outside sub-<id>/, so it is never zipped.
                             filter_file=mriqc_wrapper.work_dir / f"{filter_name}.json",
                             subject_dir=subject_dir,
+                            logger=logger,
+                        )
+                    # Last, so that a job stopped before MRIQC keeps them.
+                    if not _computes_no_iqms(mriqc_kwargs):
+                        _clear_earlier_outputs(
+                            subject_id=subject_id,
+                            session_id=session_id,
+                            subject_dir=subject_dir,
+                            mriqc_dir=mriqc_dir,
+                            nidm_root=(
+                                args.nidm_input_dir or args.bids_dir.parent / "NIDM"
+                            ),
                             logger=logger,
                         )
                 except Exception as e:

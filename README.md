@@ -164,8 +164,9 @@ directory of its own (`<bids_dir>/../NIDM` or `--nidm-input-dir`) and write the
 output elsewhere; to re-run in place, first put the original input NIDM back
 as `nidm.ttl`. A job that fails in
 csv2nidm, in linking the IQM records to the input NIDM, or in the record check
-writes no `nidm.ttl` (a `nidm.ttl` from an earlier run in the same directory
-is left as it was). When only some IQM JSONs cannot be read, the records of
+writes no `nidm.ttl`; whether one from an earlier run in the same directory is
+still there depends on whether MRIQC was started, see
+[below](#re-running-into-an-existing-output-directory). When only some IQM JSONs cannot be read, the records of
 the others are written and the job still fails; see below for when a job fails.
 
 Each image MRIQC rates gets its own record of IQMs in `nidm.ttl`. Besides subject, session, task and run, a record carries the
@@ -345,8 +346,29 @@ This catches MRIQC failures, not every missing IQM:
   run of a modality is dropped, MRIQC 25 crashes instead, and the job fails.
 - With `--skip-mriqc` or `--mriqc-output-dir` there is no MRIQC exit status to
   check, and the app converts the IQM JSONs it finds.
-- A re-run into an existing output directory also reads IQM JSONs left by an
-  earlier run.
+
+#### Re-running into an existing output directory
+
+Just before it starts MRIQC, the app removes what an earlier run left for the
+same subject, or for the same session under `--session-label`, and logs each
+path: `nidm.ttl`, MRIQC's results directory (`mriqc/sub-{id}/[ses-{label}/]`)
+and its HTML reports. The new `nidm.ttl` therefore holds only IQMs of this run,
+and an MRIQC run that fails leaves no earlier `nidm.ttl` beside it. **To keep
+earlier results, write to another output directory.**
+
+- MRIQC's `logs/` and the outputs of other subjects and sessions are left.
+- An `nidm.ttl` that is among the files the app looks for as input NIDM is
+  left: that is the case when the NIDM input directory is the output directory.
+- With `--skip-nidm-conversion` the earlier `nidm.ttl` is removed too, and none
+  is written: it would describe IQMs that are no longer there.
+- None of these are removed with `--skip-mriqc`, `--mriqc-output-dir`, or
+  MRIQC's `--reports-only` or `--dry-run`, or for a subject that fails before
+  MRIQC starts (for example because its input NIDM is not available). When the
+  app goes on to the NIDM conversion, it then converts the IQM JSONs that are
+  there, from whichever run.
+- If something cannot be removed, or is behind a symbolic link that leads out
+  of the subject's output directory, that subject fails and MRIQC is not run
+  for it.
 
 #### Diffusion (dwi) images
 
