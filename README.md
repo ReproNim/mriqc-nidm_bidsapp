@@ -164,8 +164,9 @@ directory of its own (`<bids_dir>/../NIDM` or `--nidm-input-dir`) and write the
 output elsewhere; to re-run in place, first put the original input NIDM back
 as `nidm.ttl`. A job that fails in
 csv2nidm, in linking the IQM records to the input NIDM, or in the record check
-writes no `nidm.ttl` (a `nidm.ttl` from an earlier run in the same directory
-is left as it was). When only some IQM JSONs cannot be read, the records of
+writes no `nidm.ttl` (with `--skip-mriqc` or `--mriqc-output-dir`, one from an
+earlier run in the same directory is left as it was; otherwise it was removed
+before MRIQC started, see [below](#re-running-into-an-existing-output-directory)). When only some IQM JSONs cannot be read, the records of
 the others are written and the job still fails; see below for when a job fails.
 
 Each image MRIQC rates gets its own record of IQMs in `nidm.ttl`. Besides subject, session, task and run, a record carries the
@@ -345,8 +346,22 @@ This catches MRIQC failures, not every missing IQM:
   run of a modality is dropped, MRIQC 25 crashes instead, and the job fails.
 - With `--skip-mriqc` or `--mriqc-output-dir` there is no MRIQC exit status to
   check, and the app converts the IQM JSONs it finds.
-- A re-run into an existing output directory also reads IQM JSONs left by an
-  earlier run.
+
+#### Re-running into an existing output directory
+
+Before it starts MRIQC, the app removes what an earlier run left for the same
+subject, or for the same session under `--session-label`, and logs each path
+it removes: MRIQC's results directory (`mriqc/sub-{id}/[ses-{label}/]`), its
+HTML reports, and `nidm.ttl`. The new `nidm.ttl` therefore holds only IQMs of
+this run, and a run that fails leaves no earlier `nidm.ttl` behind it. **To
+keep earlier results, write to another output directory.**
+
+- MRIQC's `logs/` and the outputs of other subjects and sessions are left.
+- An `nidm.ttl` that is among the files the app looks for as input NIDM is
+  left: that is the case when the NIDM input directory is the output directory.
+- With `--skip-mriqc` or `--mriqc-output-dir` nothing is removed.
+- If something cannot be removed, that subject fails and MRIQC is not run for
+  it.
 
 #### Diffusion (dwi) images
 
