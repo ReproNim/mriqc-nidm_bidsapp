@@ -368,6 +368,30 @@ class MRIQCWrapper:
             self.results["failure"].append(participant_id)
             return False
 
+    def forget_failure(
+        self, subject_id: str, session_id: Optional[str] = None
+    ) -> None:
+        """Drop a recorded failure, for a participant that is being retried.
+
+        One attempt gets one entry in the results: without this a participant
+        whose second attempt succeeds would be counted in both
+        ``failure_list`` and ``success_list``, and twice in ``total``.
+        Pair it with :meth:`record_failure` so a retry that raises before
+        ``process_participant`` records anything leaves the participant in
+        the failure list rather than in neither.
+        """
+        participant_id = self._get_participant_identifier(subject_id, session_id)
+        while participant_id in self.results["failure"]:
+            self.results["failure"].remove(participant_id)
+
+    def record_failure(
+        self, subject_id: str, session_id: Optional[str] = None
+    ) -> None:
+        """Record a participant as failed, if it is not recorded already."""
+        participant_id = self._get_participant_identifier(subject_id, session_id)
+        if participant_id not in self.results["failure"]:
+            self.results["failure"].append(participant_id)
+
     def process_all_participants(
         self,
         participant_labels: Optional[List[str]] = None,

@@ -1,9 +1,9 @@
-"""Leaving T1w/T2w images over a voxel size limit out of MRIQC (opt-in).
+"""Leaving T1w/T2w images out of MRIQC: by voxel size (opt-in), or by name.
 
 MRIQC 25 stops with "Input inhomogeneity-corrected data seem empty" when the
 tissue segmentation of an anatomical image finds no white matter it is
 confident about (no voxel with a white matter probability of at least 0.9
-survives one erosion), and the whole session then fails. An image whose
+survives one erosion), and the whole session fails with it. An image whose
 contrast it cannot separate into tissues can do that, and so can a thin
 slab. Voxel size does not
 cause it, but it can single such images out: ABIDE II UCLA_Long's
@@ -12,6 +12,12 @@ cause it, but it can single such images out: ABIDE II UCLA_Long's
 T1w resampled onto its grid is rated). ``--max-voxel-size`` uses the limit
 the sibling ANTs and FreeSurfer apps use (any dimension, in mm), but is off
 by default here.
+
+Because voxel size only stands in for the cause, the failure is also
+contained after the fact: when MRIQC does fail this way, the image is read
+out of its crashfile (src/mriqc/crashes.py) and ``exclude_anat_inputs``
+below splits the session's images by name instead of by measurement, for one
+rerun without it. Both routes end in the same filter machinery.
 
 MRIQC cannot filter on voxel size, so the gate reads the T1w/T2w headers
 itself and hands MRIQC a ``--bids-filter-file`` that selects exactly the
@@ -215,26 +221,68 @@ def gate_anat_inputs(
         if not keep:
             dropped.append(suffix)
             continue
-        # Separate the kept images from the coarse ones only and add that to
-        # the user's filter, which goes on excluding what it excluded (also
-        # by metadata, which no entity filter could reproduce).
-        entities = {
-            path: layout.get_file(str(path)).get_entities(metadata=False)
-            for path in [*keep, *drop]
-        }
-        query = {
-            **user_query,
-            **selecting_filter(entities, keep, drop, with_session=session is None),
-        }
-        selected = mriqc_selects(layout, subject, session, suffix, query)
-        if selected != sorted(keep):
-            raise ValueError(
-                f"The {suffix} filter {query} selects "
-                + (", ".join(p.name for p in selected) or "nothing")
-                + " instead of " + ", ".join(p.name for p in keep)
-            )
-        filters[suffix.lower()] = query
-    left = [
+        filters[suffix.lower()] = separating_filter(
+            layout, subject, session, suffix, user_query, keep, drop
+        )
+    left = modalities_left(
+        layout, subject, session, modalities, dropped, filters, user_filters, task
+    )
+    return AnatGate(filters, dropped, too_coarse, left, unchecked)
+
+
+def separating_filter(
+    layout: BIDSLayout,
+    subject: str,
+    session: Optional[str],
+    suffix: str,
+    user_query: dict,
+    keep: Sequence[Path],
+    drop: Sequence[Path],
+) -> dict:
+    """The user's ``suffix`` filter narrowed so MRIQC selects ``keep``, not ``drop``.
+
+    Separating the kept images from the left-out ones is added to the user's
+    own filter, which goes on excluding what it excluded (also by metadata,
+    which no entity filter could reproduce). What the result selects is then
+    checked with pybids rather than assumed.
+
+    Raises:
+        ValueError: if the filter does not select exactly ``keep``.
+    """
+    entities = {
+        path: layout.get_file(str(path)).get_entities(metadata=False)
+        for path in [*keep, *drop]
+    }
+    query = {
+        **user_query,
+        **selecting_filter(entities, keep, drop, with_session=session is None),
+    }
+    selected = mriqc_selects(layout, subject, session, suffix, query)
+    if selected != sorted(keep):
+        raise ValueError(
+            f"The {suffix} filter {query} selects "
+            + (", ".join(p.name for p in selected) or "nothing")
+            + " instead of " + ", ".join(p.name for p in keep)
+        )
+    return query
+
+
+def modalities_left(
+    layout: BIDSLayout,
+    subject: str,
+    session: Optional[str],
+    modalities: Sequence[str],
+    dropped: Sequence[str],
+    filters: Dict[str, dict],
+    user_filters: Dict[str, dict],
+    task: Optional[object] = None,
+) -> List[str]:
+    """The requested modalities MRIQC still has images for.
+
+    Only checked when a suffix was dropped: otherwise every requested
+    modality keeps the images it had.
+    """
+    return [
         modality
         for modality in modalities
         if modality not in dropped
@@ -251,4 +299,58 @@ def gate_anat_inputs(
             )
         )
     ]
-    return AnatGate(filters, dropped, too_coarse, left, unchecked)
+
+
+def exclude_anat_inputs(
+    bids_dir: Path,
+    subject: str,
+    session: Optional[str],
+    exclude: Sequence[Path],
+    modalities: Sequence[str] = ANAT_SUFFIXES,
+    user_filters: Optional[dict] = None,
+    task: Optional[object] = None,
+) -> AnatGate:
+    """Split one subject/session's T1w/T2w images by an explicit ``exclude`` list.
+
+    The same split as :func:`gate_anat_inputs`, decided by naming the images
+    rather than by measuring them: used to rerun a session without the
+    anatomical MRIQC has already failed on (see src/mriqc/crashes.py). Headers
+    are not read, so ``unchecked`` is always empty; ``too_coarse`` carries the
+    excluded images with no measurement beside them.
+
+    An ``exclude`` entry MRIQC would not have selected anyway changes nothing,
+    which is what a stale crashfile from an earlier run must do.
+
+    Raises:
+        ValueError: if the images cannot be separated by a BIDS filter.
+    """
+    user_filters = user_filters or {}
+    excluded = {Path(path).absolute() for path in exclude}
+    suffixes = [suffix for suffix in ANAT_SUFFIXES if suffix in modalities]
+    filters: Dict[str, dict] = {}
+    dropped: List[str] = []
+    left_out: List[Tuple[Path, None]] = []
+    if not suffixes or not excluded:
+        return AnatGate(filters, dropped, left_out, list(modalities), [])
+    layout = mriqc_layout(bids_dir, subject)
+    for suffix in suffixes:
+        user_query = user_filters.get(suffix.lower(), {})
+        keep, drop = [], []
+        for path in mriqc_selects(layout, subject, session, suffix, user_query):
+            if path.absolute() in excluded:
+                drop.append(path)
+                left_out.append((path, None))
+            else:
+                keep.append(path)
+        if not drop:
+            continue
+        if not keep:
+            dropped.append(suffix)
+            continue
+        filters[suffix.lower()] = separating_filter(
+            layout, subject, session, suffix, user_query, keep, drop
+        )
+    left = modalities_left(
+        layout, subject, session, modalities, dropped, filters, user_filters, task
+    )
+    return AnatGate(filters, dropped, left_out, left, [])
