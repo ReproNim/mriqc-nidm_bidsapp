@@ -19,6 +19,7 @@ no acquisition, or more than one, is an error rather than a guess.
 
 import csv
 import logging
+import uuid
 from collections import Counter
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Tuple
@@ -31,6 +32,7 @@ from .json_to_csv import BIDS_NAME_COLUMN, IMAGE_ENTITIES, extract_bids_name
 PROV = Namespace("http://www.w3.org/ns/prov#")
 NIDM = Namespace("http://purl.org/nidash/nidm#")
 DCT = Namespace("http://purl.org/dc/terms/")
+NIIRI = Namespace("http://iri.nidash.org/")
 SIO = Namespace("http://semanticscience.org/ontology/sio.owl#")
 BIDS = Namespace("http://bids.neuroimaging.io/")
 NDAR = Namespace("https://ndar.nih.gov/api/datadictionary/v2/dataelement/")
@@ -268,9 +270,7 @@ def merge_subject_persons(graph: Graph) -> int:
     records has N Persons with the same subject id, each tied to its own
     record by a sio:Subject association. A lookup that starts from the
     subject's Person, such as PyNIDM's GetDerivativesDataForSubject, then
-    found one record of N. With one Person it finds all of them. This does
-    not make PyNIDM's GetParticipantUUIDsForProject list the subject: that
-    query starts from nidm:Session nodes, which this graph does not have.
+    found one record of N. With one Person it finds all of them.
 
     The Person with the smallest IRI is kept; every triple that pointed at
     another one is re-pointed to it, as merge_iqms_into_nidm does for the
@@ -309,13 +309,53 @@ def merge_subject_persons(graph: Graph) -> int:
     return removed
 
 
+def add_session(graph: Graph) -> int:
+    """
+    Put the IQM records' activities in a nidm:Session of their project.
+
+    csv2nidm makes each derivative activity part of the Project itself and
+    writes no Session. PyNIDM's GetParticipantUUIDsForProject goes from the
+    project to its Sessions, to their activities, to the subject, so it listed
+    nobody. The Session has no label, as in the NIDM that fs_to_nidm writes
+    without an input; each IQM record carries its own session label.
+
+    Only activities with a subject are moved. The Session's IRI is derived from
+    the project's, so that one graph always gives the same output.
+
+    Args:
+        graph: csv2nidm's IQM graph; changed in place
+
+    Returns:
+        Number of activities moved into a Session
+    """
+    moved = 0
+    for project in sorted(set(graph.subjects(RDF.type, NIDM.Project))):
+        activities = [
+            activity for activity in graph.subjects(DCT.isPartOf, project)
+            if _participant(graph, activity) is not None
+        ]
+        if not activities:
+            continue
+        session = NIIRI[str(uuid.uuid5(uuid.NAMESPACE_URL, f"{project}#session"))]
+        graph.add((session, RDF.type, PROV.Activity))
+        graph.add((session, RDF.type, NIDM.Session))
+        graph.add((session, DCT.isPartOf, project))
+        for activity in activities:
+            graph.remove((activity, DCT.isPartOf, project))
+            graph.add((activity, DCT.isPartOf, session))
+        moved += len(activities)
+    return moved
+
+
 def write_iqm_nidm(iqm_ttl: Path, output_ttl: Path) -> None:
     """Write csv2nidm's IQM graph to output_ttl as the subject's NIDM (the
     case without an input NIDM), through serialize_nidm, with one Person per
-    subject id instead of one per IQM record."""
+    subject id instead of one per IQM record, and with the records'
+    activities in a nidm:Session."""
     graph = Graph()
     graph.parse(iqm_ttl, format="turtle")
     merge_subject_persons(graph)
+    add_session(graph)
     serialize_nidm(graph, output_ttl)
 
 

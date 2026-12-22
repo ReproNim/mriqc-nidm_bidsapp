@@ -289,6 +289,13 @@ it: each IQM record's derivative activity gets `prov:used` pointing at the
 acquisition whose image has the record's `bids_name` as its BIDS name, and is
 associated with the input's participant and project.
 
+Without an input NIDM, `nidm.ttl` is that new graph with one Person for the
+subject and one `nidm:Session`, which is part of the Project and which every
+IQM record's derivative activity is part of. PyNIDM's
+`GetParticipantUUIDsForProject` finds a project's participants through its
+Sessions. The Session has no label, also under `--session-label`; the session
+label is on each IQM record (`bids:session_number`).
+
 Under `--session-label`, only IQM JSONs whose filename carries that session
 (`ses-{label}`) are written. A `--mriqc-output-dir` holding several sessions
 of a subject therefore still gives each session's `nidm.ttl` its own records

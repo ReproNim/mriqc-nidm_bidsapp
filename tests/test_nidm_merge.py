@@ -1904,3 +1904,77 @@ def test_no_input_nidm_has_one_person_for_the_subject(tmp_path, logger, monkeypa
     assert [str(i) for i in g.objects(person, NDAR.src_subject_id)] == ["51209"]
     assert _subject_agents_of_derivatives(g) == [person] * len(SES1_STEMS)
     assert sorted(_linked_images(ttl)) == sorted(f"{s}.json" for s in SES1_STEMS)
+
+
+# A nidm:Session in the standalone NIDM, as fs_to_nidm and bidsmri2nidm write
+# one (#33): PyNIDM lists a project's participants through its Sessions.
+class TestStandaloneSession:
+    def _written(self, tmp_path, n=3):
+        iqm = _write(tmp_path / "iqm.ttl",
+                     iqm_nidm_ttl([f"/x/{i}.json" for i in range(n)]))
+        out = tmp_path / "nidm.ttl"
+        write_iqm_nidm(iqm, out)
+        g = rdflib.Graph()
+        g.parse(out, format="turtle")
+        return g
+
+    def test_every_iqm_activity_is_part_of_one_session_of_the_project(self, tmp_path):
+        g = self._written(tmp_path)
+
+        (session,) = g.subjects(RDF.type, NIDM.Session)
+        assert (session, RDF.type, PROV.Activity) in g
+        assert list(g.objects(session, DCT.isPartOf)) == [NIIRI["iqm-project"]]
+        for i in range(3):
+            assert list(g.objects(NIIRI[f"der-act-{i}"], DCT.isPartOf)) == [session]
+
+    def test_the_session_has_no_label(self, tmp_path):
+        """The session label is on the IQM records; the Session carries only
+        its types and its project."""
+        g = self._written(tmp_path)
+        (session,) = g.subjects(RDF.type, NIDM.Session)
+        assert set(g.predicates(session)) == {RDF.type, DCT.isPartOf}
+
+    def test_an_activity_without_a_subject_is_not_moved(self, tmp_path):
+        text = iqm_nidm_ttl(["/x/0.json"]) + (
+            "niiri:other a prov:Activity ; dct:isPartOf niiri:iqm-project .\n")
+        out = tmp_path / "nidm.ttl"
+        write_iqm_nidm(_write(tmp_path / "iqm.ttl", text), out)
+        g = rdflib.Graph()
+        g.parse(out, format="turtle")
+        assert list(g.objects(NIIRI.other, DCT.isPartOf)) == [NIIRI["iqm-project"]]
+
+    def test_the_same_graph_gets_the_same_session_iri(self, tmp_path):
+        first, second = (
+            set(self._written(tmp_path).subjects(RDF.type, NIDM.Session))
+            for _ in range(2)
+        )
+        assert first == second and len(first) == 1
+
+
+@needs_csv2nidm
+@pytest.mark.parametrize("with_input", [False, True], ids=["no_input", "input_nidm"])
+def test_pynidm_lists_the_subject_as_a_participant_of_the_project(
+    tmp_path, logger, with_input
+):
+    """GetParticipantUUIDsForProject on the real csv2nidm's records."""
+    try:
+        from nidm.linkml.experiment import query
+    except ImportError:
+        from nidm.experiment import Query as query
+
+    nidm_dir = tmp_path / "nidm"
+    if with_input:
+        _write(nidm_dir / "sub-51209" / "ses-1" / "nidm.ttl", input_nidm_ttl())
+    ok, ttl = _run(tmp_path, SES1_STEMS, nidm_dir, logger)
+    assert ok is True
+
+    g = rdflib.Graph()
+    g.parse(ttl, format="turtle")
+    (project,) = g.subjects(RDF.type, NIDM.Project)
+    # The input's own Sessions are kept and none is added to them.
+    assert len(set(g.subjects(RDF.type, NIDM.Session))) == (2 if with_input else 1)
+
+    found = query.GetParticipantUUIDsForProject((str(ttl),), str(project))
+
+    assert {str(i) for i in found["subject id"]} == {"51209"}
+    assert len(set(found["uuid"])) == 1
