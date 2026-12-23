@@ -19,19 +19,26 @@ A BIDS App that runs MRIQC quality control on neuroimaging data and converts the
 │   ├── run.py                        # CLI entry point
 │   ├── utils.py                      # Utility functions
 │   ├── validators.py                 # Input validation
+│   ├── check_pynidm.py               # PyNIDM version and build check
 │   ├── mriqc/                        # MRIQC wrapper module
+│   │   ├── crashes.py                # Name the image MRIQC could not rate
 │   │   ├── inputs.py                 # --max-voxel-size gate on T1w/T2w inputs
 │   │   └── mriqc_runner.py           # MRIQC execution wrapper
 │   └── nidm_converter/               # NIDM conversion package
 │       ├── nidm_converter.py         # NIDM detection and copying
 │       ├── json_to_csv.py            # MRIQC JSON to CSV conversion
 │       ├── csv_to_nidm.py            # CSV to NIDM wrapper
+│       ├── nidm_merge.py             # Attach IQM records to an input NIDM
 │       ├── nidm_utils.py             # NIDM utilities
 │       └── data/                     # Data files
 │           ├── mriqc_dictionary_v1.csv
 │           └── mriqc_software_metadata.csv
 ├── tests/                            # Comprehensive test suite
 ├── setup.py                          # Package configuration
+├── setup.cfg                         # Package metadata and tool settings
+├── MANIFEST.in                       # Files added to the source distribution
+├── VERSION                           # App and MRIQC versions
+├── LICENSE                           # License
 ├── requirements.txt                  # Python dependencies
 ├── Singularity                       # Singularity/Apptainer definition
 └── Dockerfile                        # Docker definition
