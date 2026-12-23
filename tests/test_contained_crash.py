@@ -471,6 +471,77 @@ class TestMainContainsTheCrash:
         assert code == 1
         assert len(calls) == 2
 
+    def _run_two_unratable(self, tmp_path, stop_at_first):
+        """main() on a session with two images MRIQC cannot rate.
+
+        With ``stop_at_first`` MRIQC ends an attempt at the first of them;
+        otherwise one attempt writes a crashfile for each.
+        """
+        bids = _bids(tmp_path / "bids")
+        images = [
+            _anat(bids, f"sub-01_ses-1_acq-{acq}_T1w.nii.gz", FINE)
+            for acq in ("a", "b", "c")
+        ]
+        bad = [image.name for image in images[:2]]
+        _bold(bids)
+        calls = []
+
+        def fake_mriqc(cmd, **kwargs):
+            calls.append(list(cmd))
+            mriqc_out = Path(cmd[2])
+            filters = (
+                self._filters(cmd) if "--bids-filter-file" in cmd else {})
+            anat = mriqc_out / "sub-01" / "ses-1" / "anat"
+            anat.mkdir(parents=True, exist_ok=True)
+            logs = mriqc_out / "logs"
+            crashed = False
+            for name in _mriqc_selects(
+                    bids, "01", "1", "T1w", filters.get("t1w", {})):
+                if name not in bad:
+                    iqms = anat / name.replace(".nii.gz", ".json")
+                    iqms.write_text('{"cjv": 0.4}')
+                    continue
+                crashed = True
+                logs.mkdir(parents=True, exist_ok=True)
+                (logs / f"crash-{len(calls)}-{name}.txt").write_text(
+                    crashfile_text(f"..bids..sub-01..ses-1..anat..{name}"))
+                if stop_at_first:
+                    break
+            return subprocess.CompletedProcess(cmd, int(crashed), "", "")
+
+        argv = ["run.py", str(bids), str(tmp_path / "out"), "participant",
+                "--participant-label", "01", "--session-label", "1",
+                "--skip-nidm-conversion"]
+        with patch.object(sys, "argv", argv), \
+                patch.object(MRIQCWrapper, "_get_mriqc_version",
+                             return_value="25.0.0rc0"), \
+                patch("src.mriqc.mriqc_runner.subprocess.run",
+                      side_effect=fake_mriqc):
+            code = main()
+        summary = json.loads(
+            (tmp_path / "out" / "sub-01" / "ses-1"
+             / "processing_summary.json").read_text())
+        excluded = [image.relative_to(bids).as_posix() for image in images[:2]]
+        return code, calls, summary, excluded
+
+    def test_two_images_reported_in_one_attempt_are_both_left_out(
+        self, tmp_path
+    ):
+        code, calls, summary, excluded = self._run_two_unratable(
+            tmp_path, stop_at_first=False)
+        assert code == 0
+        assert len(calls) == 2
+        assert summary["inputs_mriqc_could_not_rate"] == excluded
+
+    def test_a_second_image_found_by_the_rerun_fails_the_subject(
+        self, tmp_path
+    ):
+        code, calls, summary, excluded = self._run_two_unratable(
+            tmp_path, stop_at_first=True)
+        assert code == 1
+        assert len(calls) == 2, "one rerun, not one per unratable image"
+        assert summary["inputs_mriqc_could_not_rate"] == excluded[:1]
+
     def test_working_out_the_retry_fails_only_its_own_subject(self, tmp_path):
         # Everything else in the subject loop fails one subject and goes on.
         # Deciding what to leave out must do the same, or one unreadable
