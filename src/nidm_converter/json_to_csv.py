@@ -115,9 +115,9 @@ def extract_bids_info(
     """
     Extract BIDS information from file path and JSON metadata.
 
-    Attempts to extract subject, session, task, and run information from:
-    1. BIDS metadata in the JSON file (if available)
-    2. File path parsing (fallback)
+    The subject comes from the BIDS metadata in the JSON file if available,
+    else from the filename. The session is extract_session_label's; task and
+    run are read from the filename.
 
     Args:
         json_file_path: Path to the MRIQC JSON file
@@ -126,7 +126,7 @@ def extract_bids_info(
 
     Returns:
         Tuple of (subject_id, session, task, run). The session is "" when
-        neither the path nor the filename carries ses-<label>.
+        extract_session_label finds none.
 
     Examples:
         >>> extract_bids_info(Path('sub-01_ses-01_T1w.json'), {}, logger)
@@ -159,25 +159,10 @@ def extract_bids_info(
             subj = filename.split("_")[0].replace("sub-", "")
             logger.debug(f"Extracted subject from filename: {subj}")
 
-    # Extract session, task, run from file path and filename
-    # Use pathlib.parts for cross-platform compatibility (works on Windows/Unix)
-    path_parts = json_file_path.parts
     filename = json_file_path.name
-    ses = None
+    ses = extract_session_label(json_file_path)
     task = None
     run = None
-
-    # Look for session in path (ses-XX)
-    for part in path_parts:
-        if part.startswith("ses-"):
-            ses = part.replace("ses-", "")
-            break
-
-    # If not found in path, look for session in filename (ses-XX)
-    if ses is None:
-        ses_match = re.search(r"ses-([^_]+)", filename)
-        if ses_match:
-            ses = ses_match.group(1)
 
     # Look for task in filename (task-XX)
     task_match = re.search(r"task-([^_]+)", filename)
@@ -199,7 +184,7 @@ def extract_bids_info(
     # NIDM (bidsmri2nidm) carries none for that dataset.
     if ses is None:
         ses = ""
-        logger.debug("No session found in path or filename; leaving it empty")
+        logger.debug("The image has no session; leaving it empty")
 
     logger.info(
         f"Extracted BIDS info: subject={subj}, session={ses}, "
@@ -272,27 +257,45 @@ def extract_bids_name(json_file_path: Path) -> str:
 
 def extract_session_label(json_file_path: Path) -> Optional[str]:
     """
-    Session label of an MRIQC IQM file, from its filename only.
+    Session label of an MRIQC IQM file.
 
     MRIQC keeps the BIDS name of the image it rated, and a BIDS name carries
-    ses-<label> whenever the dataset has sessions. Directories are ignored:
-    an output or input path above the MRIQC tree can itself contain a
-    ses-<label> component that says nothing about the image.
+    ses-<label> whenever the dataset has sessions, so the filename decides.
+    A filename without it gets a session only from the image's own BIDS
+    directories, sub-<id>/ses-<label>/<anat|func|dwi>/. Any other ses-<label>
+    directory is ignored: an output or input path above the MRIQC tree can
+    contain one that says nothing about the image.
 
     Args:
         json_file_path: Path to the MRIQC JSON file
 
     Returns:
-        The session label, or None when the filename has no ses entity
+        The session label, or None when the image has no session
 
     Examples:
         >>> extract_session_label(Path('out/ses-1/sub-01_ses-2_T1w.json'))
         '2'
-        >>> extract_session_label(Path('sub-01_T1w.json')) is None
+        >>> extract_session_label(Path('sub-01/ses-3/anat/sub-01_T1w.json'))
+        '3'
+        >>> extract_session_label(Path('ses-1/sub-01_T1w.json')) is None
         True
     """
-    match = re.search(r"(?:^|_)ses-([^_]+)", json_file_path.name)
-    return match.group(1) if match else None
+    name = json_file_path.name
+    match = re.search(r"(?:^|_)ses-([^_]+)", name)
+    if match:
+        return match.group(1)
+
+    directories = json_file_path.parts[-4:-1]
+    if len(directories) == 3:
+        subject, session, datatype = directories
+        if (
+            subject == name.split("_")[0]
+            and subject.startswith("sub-")
+            and session.startswith("ses-")
+            and datatype in ("anat", "func", "dwi")
+        ):
+            return session[len("ses-"):]
+    return None
 
 
 def convert_mriqc_json_to_csv(

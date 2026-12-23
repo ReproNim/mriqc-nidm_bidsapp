@@ -183,6 +183,28 @@ def test_extract_bids_info_from_path_with_session(logger):
     assert ses == "baseline"
 
 
+@pytest.mark.parametrize(
+    "path, label",
+    [
+        # A directory that is not the image's own session directory
+        ("/x/ses-pilot/sub-01_T1w.json", None),
+        ("/x/ses-pilot/sub-01/anat/sub-01_T1w.json", None),
+        ("/x/sub-02/ses-pilot/anat/sub-01_T1w.json", None),
+        ("/x/sub-01/ses-pilot/mriqc/sub-01_T1w.json", None),
+        # The filename decides over any directory
+        ("/x/ses-pilot/sub-01/ses-2/anat/sub-01_ses-2_T1w.json", "2"),
+        ("sub-01/ses-1/anat/sub-01_ses-2_T1w.json", "2"),
+        # The image's own BIDS directories
+        ("/x/ses-pilot/sub-01/ses-3/func/sub-01_task-rest_bold.json", "3"),
+        # Not a ses entity
+        ("sub-01_task-xses-1_bold.json", None),
+    ],
+)
+def test_session_label_is_the_same_from_both_functions(path, label, logger):
+    assert extract_session_label(Path(path)) == label
+    assert extract_bids_info(Path(path), {}, logger)[1] == (label or "")
+
+
 # Tests for convert_mriqc_json_to_csv (main function)
 def test_convert_mriqc_json_to_csv_success(sample_mriqc_json, logger):
     """Test full conversion pipeline"""
